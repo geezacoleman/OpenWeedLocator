@@ -550,7 +550,7 @@ class TestNoRegressions:
             ModelResponse, StreamChunk, ToolCall,
         )
         assert AnthropicProvider.DEFAULT_MODEL == "claude-sonnet-4-6"
-        assert OpenAIProvider.DEFAULT_MODEL == "gpt-4o-mini"
+        assert OpenAIProvider.DEFAULT_MODEL == "gpt-6-luna"
 
     def test_agent_engine_imports(self):
         """Agent engine is importable."""
