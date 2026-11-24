@@ -369,7 +369,7 @@ class OpenAIProvider(LLMProvider):
     """Adapter for the OpenAI Chat Completions API."""
 
     API_URL = "https://api.openai.com/v1/chat/completions"
-    DEFAULT_MODEL = "gpt-4o-mini"
+    DEFAULT_MODEL = "gpt-6-luna"
 
     # Map OpenAI finish reasons to normalised stop reasons
     _STOP_MAP = {
@@ -481,6 +481,11 @@ class OpenAIProvider(LLMProvider):
             "model": self.model,
             "messages": all_messages,
         }
+        # Chat Completions only supports function calling on gpt-6-luna
+        # when reasoning_effort is none.
+        # https://developers.openai.com/api/docs/models/gpt-6-luna
+        if tools and str(self.model).startswith("gpt-6-luna"):
+            body["reasoning_effort"] = "none"
         if tools:
             body["tools"] = tools
         if stream:

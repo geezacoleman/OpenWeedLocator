@@ -442,7 +442,7 @@ class TestSetProviderFlow:
             MockClient.return_value.post.return_value = _make_mock_response(200)
             result = engine.set_provider('sk-openai-test', 'openai')
         assert result is True
-        assert engine.provider.model == 'gpt-4o-mini'
+        assert engine.provider.model == 'gpt-6-luna'
 
 
 # ---------------------------------------------------------------------------
