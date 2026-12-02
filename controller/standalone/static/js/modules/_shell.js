@@ -403,11 +403,24 @@ const Shell = (function () {
         });
     }
 
+    // nginx turns away a bigger upload before the dashboard sees it
+    const UPLOAD_LIMIT_FIX = 'This OWL needs a one-time step before it takes model uploads. ' +
+        'Over SSH, run: sudo bash ~/owl/tools/model_support_setup.sh';
+
     function uploadModel(file) {
+        const limit = last && typeof last.model_upload_max_mb === 'number' ? last.model_upload_max_mb : 0;
+        if (limit > 0 && file.size > limit * 1024 * 1024) {
+            showNotification('AI models', limit <= 1 ? UPLOAD_LIMIT_FIX
+                : file.name + ' is larger than this OWL accepts (' + limit + ' MB).', 'error');
+            return;
+        }
         const form = new FormData();
         form.append('file', file);
         showNotification('AI models', 'Adding ' + file.name, 'info', 2500);
-        fetch('/api/models/upload', { method: 'POST', body: form }).then((r) => r.json()).then((res) => {
+        fetch('/api/models/upload', { method: 'POST', body: form }).then((r) => {
+            if (r.status === 413) throw new Error(UPLOAD_LIMIT_FIX);
+            return r.json();
+        }).then((res) => {
             if (!res.success) throw new Error(res.error || 'Could not add the model');
             showNotification('AI models', 'Added ' + res.model + '. Choose it to use it.', 'success');
         }).catch((e) => showNotification('AI models', e.message, 'error'));

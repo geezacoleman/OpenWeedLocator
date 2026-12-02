@@ -75,6 +75,41 @@ ALGORITHM_CONFIRM_POLL_S = 1.0
 
 USB_ROOT = '/media'
 
+# nginx in front of this dashboard (controller/shared/setup.sh). Its upload
+# limit decides whether a model upload ever reaches /api/models/upload: a
+# unit set up before 3.29 still has nginx's 1 MB default until
+# tools/model_support_setup.sh runs.
+NGINX_SITE = '/etc/nginx/sites-available/owl-dash'
+_upload_limit_cache = {}
+
+
+def nginx_upload_limit_mb(site=NGINX_SITE):
+    """The client_max_body_size nginx enforces, in MB (1 when unset, nginx's
+    default), or None when there is no nginx site (a laptop, a test)."""
+    try:
+        stamp = os.stat(site).st_mtime_ns
+    except OSError:
+        return None
+    if _upload_limit_cache.get('stamp') != stamp:
+        limit = 1.0
+        try:
+            with open(site, encoding='utf-8', errors='replace') as f:
+                for line in f:
+                    words = line.split('#', 1)[0].replace(';', ' ').split()
+                    if len(words) >= 2 and words[0] == 'client_max_body_size':
+                        value, unit = words[1].lower(), 1.0
+                        if value[-1:] in ('k', 'm', 'g'):
+                            unit = {'k': 1 / 1024, 'm': 1.0, 'g': 1024.0}[value[-1]]
+                            value = value[:-1]
+                        else:
+                            unit = 1 / (1024 * 1024)
+                        limit = 0.0 if value == '0' else float(value) * unit
+                        break
+        except (OSError, ValueError):
+            limit = None
+        _upload_limit_cache.update(stamp=stamp, limit=limit)
+    return _upload_limit_cache['limit']
+
 
 def usb_path(path):
     """Real path of `path` if it lies inside /media (USB drives), else None.
@@ -1087,6 +1122,11 @@ class OWLDashboard:
                 # Speed of AI detection (local only, they change every frame)
                 'ai_fps': mqtt_state.get('ai_fps'),
                 'ai_inference_ms': mqtt_state.get('ai_inference_ms'),
+                # Largest upload nginx lets through, MB (0 = no limit, None =
+                # no nginx). 1 = a unit that still needs model_support_setup.sh
+                'model_upload_max_mb': nginx_upload_limit_mb(),
+                # The last Run on / Delete and how it ended (refusals included)
+                'model_action': mqtt_state.get('model_action'),
                 'model_download': mqtt_state.get('model_download'),
                 # AI tab data
                 'available_models': mqtt_state.get('available_models', []),
@@ -2050,12 +2090,43 @@ class OWLDashboard:
             if not self.mqtt_client:
                 return jsonify({'success': False, 'error': 'MQTT not connected'}), 500
             data = request.get_json(silent=True) or {}
-            value = {k: data[k] for k in ('model', 'run_on') if k in data}
+            value = {k: data[k] for k in ('model', 'run_on', 'request_id') if k in data}
             if needs_model and not value.get('model'):
                 return jsonify({'success': False, 'error': 'model required'}), 400
-            if action == 'set_run_on' and value.get('run_on') not in ('auto', 'hailo', 'cpu'):
-                return jsonify({'success': False, 'error': 'run_on must be auto, hailo or cpu'}), 400
+            reason = _ai_model_refusal(action, value) if needs_model else None
+            if reason:
+                # The OWL applies the same check (and reports it in
+                # model_action); saying it here gives the app an answer now
+                return jsonify({'success': False, 'error': reason, 'refused': True,
+                                'request_id': value.get('request_id')}), 400
             return jsonify(self.mqtt_client._send_command(action, **value))
+
+        def _ai_model_refusal(action, value):
+            """Why the OWL would refuse this set_run_on / delete_model, from
+            the same models/ folder and the OWL's last state."""
+            from utils import model_catalog
+            from utils.mqtt_manager import model_path_in
+            models_dir = home_dir('models')
+            name = value.get('model')
+            if model_path_in(str(models_dir), name) is None:
+                return f'Not a model name: {name!r}'
+            ai = (self.mqtt_client.get_state() or {}).get('ai') or {}
+            if action == 'set_run_on':
+                model = model_catalog.get(model_catalog.scan(models_dir), name)
+                if model is None:
+                    return f'{name} is not on this OWL'
+                return model_catalog.run_on_refusal(model, value.get('run_on'), ai.get('accelerator'))
+            running = next((m.get('name') for m in ai.get('models') or []
+                            if isinstance(m, dict) and m.get('runs_on')), None)
+            configured = None
+            try:
+                config = configparser.ConfigParser()
+                config.read(self._resolve_config_path(self._get_active_config_path()))
+                configured = model_catalog.locate(
+                    config.get('GreenOnGreen', 'model_path', fallback='models'), home=home_dir())[1]
+            except (configparser.Error, OSError):
+                pass
+            return model_catalog.delete_refusal(name, running, configured)
 
         @self.app.route('/api/ai/set_run_on', methods=['POST'])
         def ai_set_run_on():

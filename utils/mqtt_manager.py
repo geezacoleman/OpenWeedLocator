@@ -621,6 +621,8 @@ class OWLMQTTPublisher:
             'algorithm_pending': None,
             'algorithm_error': None,
             'model_available': False,
+            # The last set_run_on / delete_model and how it ended (None = none yet)
+            'model_action': None,
             # What AI this unit can run (utils/ai_capability.py)
             'ai': ai_capability.detect(),
             'crop_buffer_px': 20,
@@ -2323,6 +2325,10 @@ class OWLMQTTPublisher:
         if not script.exists():
             _refuse(f"updater not found: {script}")
             return
+        if with_hailo and not software_update.hailo_helper_ready():
+            # Said now, not 20 minutes into the update
+            _refuse(software_update.HAILO_HELPER_MISSING_ERROR)
+            return
 
         # Seed state so the dashboard/cloud sees acceptance immediately —
         # the script overwrites this via the status file within seconds.
@@ -2740,39 +2746,73 @@ class OWLMQTTPublisher:
             shutil.rmtree(staging, ignore_errors=True)
         self.logger.info(f"Model extracted to {target}")
 
-    def _handle_set_run_on(self, command):
-        """set_run_on {model, run_on}: written to models/<model>.json. The
-        running model reloads so it takes effect now."""
-        name, run_on = command.get('model'), str(command.get('run_on', '')).strip().lower()
-        models_dir = str(home_dir('models'))
-        if model_path_in(models_dir, name) is None or run_on not in model_catalog.RUN_ON:
-            self.logger.error(f"set_run_on refused: {name!r} / {run_on!r}")
-            return
-        model_catalog.write_sidecar(models_dir, name, run_on=run_on)
+    def _model_action_result(self, command, error=None):
+        """Every set_run_on / delete_model ends here: state['model_action']
+        says what happened, so the dashboards, the app and Noktura can show
+        a refusal instead of waiting for a change that never comes."""
+        action = command.get('action')
+        if error:
+            self.logger.error(f"{action} refused: {error}")
+        with self.state_lock:
+            self.state['model_action'] = {
+                'action': action, 'model': command.get('model'),
+                'run_on': command.get('run_on') if action == 'set_run_on' else None,
+                'status': 'refused' if error else 'done', 'error': error,
+                'request_id': command.get('request_id'), 'at': int(time.time())}
+            if not error:
+                self.state['available_models'] = self._list_available_models()
+        self._publish_state()
+
+    def _model_names(self):
+        """(running model name, configured model name) on this OWL."""
         owl = self.owl_instance
         running = getattr(owl, '_ai_running', None)
-        if owl is not None and running and running[0].name == name:
+        model_path = getattr(owl, '_model_path', None)
+        if model_path is None and isinstance(getattr(owl, 'config', None), configparser.ConfigParser):
+            model_path = owl.config.get('GreenOnGreen', 'model_path', fallback='models')
+        configured = model_catalog.locate(model_path, home=home_dir())[1] if model_path else None
+        return (running[0].name if running else None), configured
+
+    def _handle_set_run_on(self, command):
+        """set_run_on {model, run_on}: written to models/<model>.json, after
+        checking the model can run that way on this OWL. The running model
+        reloads so it takes effect now."""
+        name, run_on = command.get('model'), str(command.get('run_on', '')).strip().lower()
+        models_dir = str(home_dir('models'))
+        if model_path_in(models_dir, name) is None:
+            return self._model_action_result(command, f'Not a model name: {name!r}')
+        model = model_catalog.get(model_catalog.scan(models_dir), name)
+        if model is None:
+            return self._model_action_result(command, f'{name} is not on this OWL')
+        accelerator = (self._ai_caps or {}).get('accelerator') if isinstance(self._ai_caps, dict) else None
+        reason = model_catalog.run_on_refusal(model, run_on, accelerator)
+        if reason:
+            return self._model_action_result(command, reason)
+        model_catalog.write_sidecar(models_dir, name, run_on=run_on)
+        owl = self.owl_instance
+        running, _configured = self._model_names()
+        if owl is not None and running == name:
             owl._pending_model = os.path.join('models', name)
         self.logger.info(f"{name} runs on: {run_on}")
-        self._publish_state()
+        self._model_action_result(command)
 
     def _handle_delete_model(self, command):
         """delete_model {model}: every build of it. Refused for the model
-        that is running."""
+        that is running, and for the one model_path names (it would fail to
+        load at the next start)."""
         name = command.get('model')
         models_dir = str(home_dir('models'))
         if model_path_in(models_dir, name) is None:
-            self.logger.error(f"delete_model refused: not a model name: {name!r}")
-            return
-        running = getattr(self.owl_instance, '_ai_running', None)
-        if running and running[0].name == name:
-            self.logger.error(f"delete_model refused: {name} is running")
-            return
+            return self._model_action_result(command, f'Not a model name: {name!r}')
+        running, configured = self._model_names()
+        reason = model_catalog.delete_refusal(name, running, configured)
+        if reason:
+            return self._model_action_result(command, reason)
         removed = model_catalog.delete_model(models_dir, name)
-        self.logger.info(f"Deleted model {name}: {', '.join(removed) or 'nothing found'}")
-        with self.state_lock:
-            self.state['available_models'] = self._list_available_models()
-        self._publish_state()
+        if not removed:
+            return self._model_action_result(command, f'{name} is not on this OWL')
+        self.logger.info(f"Deleted model {name}: {', '.join(removed)}")
+        self._model_action_result(command)
 
     def _download_lut_profile(self, url, filename, expected_sha256,
                               apply_profile=False, apply_sensitivity=50):

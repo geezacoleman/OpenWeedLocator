@@ -145,3 +145,14 @@ class TestFleetInstall:
         ctrl.start_fleet_update(['owl-1'], 'main')
         ctrl._fleet_update_thread.join(timeout=10)
         assert 'with_ai' not in sent[0]
+
+
+@pytest.mark.unit
+def test_set_run_on_forwards_request_id_to_the_owl(tmp_path, monkeypatch, client_for, sent):
+    # The OWL echoes it in state['model_action'] (owl-app review 2026-11-21)
+    ctrl = _make_controller(tmp_path, monkeypatch, {'owl-1': {'connected': True, 'ai': CPU_AI}})
+    resp = client_for(ctrl).post('/api/ai/set_run_on', json={
+        'device_id': 'owl-1', 'model': 'weeds', 'run_on': 'cpu', 'request_id': 'n1'})
+    assert resp.status_code == 200, resp.get_json()
+    assert sent(ctrl, 'owl-1')[-1] == {'action': 'set_run_on', 'model': 'weeds',
+                                       'run_on': 'cpu', 'request_id': 'n1'}

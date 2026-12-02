@@ -216,6 +216,19 @@ def sudo_permits(argv, runner=None):
     return getattr(result, 'returncode', 1) == 0
 
 
+# Set up Hailo (owl_update.sh --with-hailo) runs this root-owned copy of
+# tools/hailo_setup.sh. A software update runs as the OWL user and cannot put
+# it there, so a unit that reached 3.29 by update needs the one-time step.
+HAILO_HELPER = '/usr/local/lib/owl/hailo_setup.sh'
+HAILO_HELPER_MISSING_ERROR = ('Set up Hailo needs a one-time step on this OWL first. '
+                              'Over SSH, run: sudo bash ~/owl/tools/model_support_setup.sh')
+
+
+def hailo_helper_ready(runner=None, helper=HAILO_HELPER):
+    """The root helper is installed and sudo lets this user run it."""
+    return os.access(helper, os.X_OK) and sudo_permits(['sudo', '-n', helper], runner)
+
+
 # systemd-run returns as soon as the transient unit has started
 LAUNCH_WAIT_S = 3.0
 

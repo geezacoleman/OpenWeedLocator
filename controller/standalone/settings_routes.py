@@ -442,7 +442,10 @@ def create_settings_blueprint(manager, token_reader, mqtt_getter, logger=None,
     def ai_setup_hailo():
         """Set up the Hailo (docs/HAILO.md §2): Install AI plus the Hailo
         driver and runtime, then a reboot. Progress is the update's. Needs
-        internet and the root helper controller/shared/setup.sh installs."""
+        internet and the root helper tools/model_support_setup.sh installs:
+        refused at once without it, not 20 minutes into the update."""
+        if not software_update.hailo_helper_ready(runner):
+            return _fail(503, 'hailo_setup_unavailable', software_update.HAILO_HELPER_MISSING_ERROR)
         return _launch_update(_default_ref(), with_ai=True, with_hailo=True)
 
     @bp.route('/api/settings/update/status')

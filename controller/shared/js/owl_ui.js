@@ -345,7 +345,12 @@
         const capCells = cells.map((c) => '<div><span>' + esc(c.label) + '</span><b>' + esc(c.value || '--') + '</b></div>').join('');
         const showCells = sum.state !== 'none';
 
-        let left = aiNotice(s) + '<div class="ou-card"><div class="ou-cap-head"><span class="ou-chip-ic ' + sum.icon + '">' + ICONS.ai +
+        // A Run on / Delete the OWL refused in the last minute, with its reason
+        const act = s.model_action;
+        const refused = act && act.status === 'refused' && act.at && (Date.now() / 1000 - act.at) < 60
+            ? notice('bad', '<b>' + esc(act.action === 'delete_model' ? 'Not deleted.' : 'Run on not changed.') + '</b> ' + esc(act.error || ''))
+            : '';
+        let left = aiNotice(s) + refused + '<div class="ou-card"><div class="ou-cap-head"><span class="ou-chip-ic ' + sum.icon + '">' + ICONS.ai +
             '</span><div style="flex:1;min-width:0"><div class="t1">' + esc(sum.title) + '</div><div class="t2">' + esc(sum.sub) +
             '</div></div></div>' + (showCells ? '<div class="ou-stats flat">' + capCells + '</div>' : '') + '</div>';
         if (sum.notice) left += notice(sum.notice[0], sum.notice[1]);

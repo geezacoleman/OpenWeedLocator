@@ -365,3 +365,42 @@ class TestSidecarNames:
             mc.write_sidecar(tmp_path / 'models', name, run_on='cpu')
         assert not list(tmp_path.rglob('*.json'))
         assert mc.read_sidecar(tmp_path / 'models', name) == {}
+
+
+class TestRefusals:
+    """A Run on the model can't run, or deleting the model AI loads, is
+    refused before anything is saved or removed (owl-app review 2026-11-21)."""
+
+    def model(self, tmp_path, cpu=True, archs=('HAILO8L',)):
+        if cpu:
+            (tmp_path / 'w.pt').write_bytes(b'pt')
+        for arch in archs:
+            hailo_folder(tmp_path, f'w_{arch.lower()}_hailo_model', arch)
+        return mc.scan(tmp_path)[0]
+
+    def test_hailo_on_a_cpu_owl(self, tmp_path):
+        assert 'no working Hailo' in mc.run_on_refusal(self.model(tmp_path), 'hailo', 'cpu')
+
+    def test_cpu_without_a_cpu_version(self, tmp_path):
+        assert 'no CPU version' in mc.run_on_refusal(self.model(tmp_path, cpu=False), 'cpu', 'hailo8')
+
+    def test_hailo_on_an_8l_with_only_a_hailo8_build(self, tmp_path):
+        model = self.model(tmp_path, archs=('HAILO8',))
+        assert 'Hailo-8L' in mc.run_on_refusal(model, 'hailo', 'hailo8l')
+
+    @pytest.mark.parametrize('run_on', ['auto', 'hailo', 'cpu'])
+    def test_what_runs_is_allowed(self, tmp_path, run_on):
+        assert mc.run_on_refusal(self.model(tmp_path), run_on, 'hailo8') is None
+
+    def test_the_saved_run_on_does_not_decide_the_check(self, tmp_path):
+        self.model(tmp_path)
+        mc.write_sidecar(tmp_path, 'w', run_on='cpu')
+        assert mc.run_on_refusal(mc.scan(tmp_path)[0], 'hailo', 'hailo8') is None
+
+    def test_nonsense(self, tmp_path):
+        assert mc.run_on_refusal(self.model(tmp_path), 'gpu', 'hailo8')
+
+    def test_delete(self):
+        assert 'is running' in mc.delete_refusal('w', running='w', configured='x')
+        assert 'loads when AI starts' in mc.delete_refusal('w', running=None, configured='w')
+        assert mc.delete_refusal('w', running='x', configured=None) is None

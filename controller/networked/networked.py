@@ -1400,7 +1400,8 @@ class CentralController:
                 return {'success': False, 'error': f'{action} needs a model', 'refused': True}
             if action == 'set_run_on' and value.get('run_on') not in model_catalog.RUN_ON:
                 return {'success': False, 'error': 'run_on must be auto, hailo or cpu', 'refused': True}
-            payload = {'action': action, **{k: value[k] for k in ('model', 'run_on') if k in value}}
+            # request_id comes back in the OWL's state['model_action']
+            payload = {'action': action, **{k: value[k] for k in ('model', 'run_on', 'request_id') if k in value}}
 
         elif action == 'retry_hailo':
             payload = {'action': 'retry_hailo'}
@@ -3326,7 +3327,7 @@ def _owl_ai_command(action, needs_model=True):
     device_id = data.get('device_id')
     if not device_id:
         return jsonify({'success': False, 'error': 'device_id required'}), 400
-    value = {k: data[k] for k in ('model', 'run_on') if k in data}
+    value = {k: data[k] for k in ('model', 'run_on', 'request_id') if k in data}
     if needs_model and not value.get('model'):
         return jsonify({'success': False, 'error': 'model required'}), 400
     result = controller.send_command(device_id, action, value)

@@ -417,6 +417,29 @@ def build_order(model, accelerator, run_on=None):
     return [], f'{model.name} has nothing this OWL can run'
 
 
+def run_on_refusal(model, run_on, accelerator):
+    """Why `model` can't be set to `run_on` on this OWL, or None. Checked
+    before it is saved: a choice the model can't run used to be saved and
+    the model then failed to load."""
+    if run_on not in RUN_ON:
+        return 'Run on must be auto, hailo or cpu'
+    probe = Model(model.name, model.builds,
+                  {k: v for k, v in model.sidecar.items() if k != 'run_on'})
+    _order, reason = build_order(probe, accelerator, run_on)
+    return reason
+
+
+def delete_refusal(name, running=None, configured=None):
+    """Why model `name` can't be deleted, or None. running: the model AI is
+    running now; configured: the model [GreenOnGreen] model_path names (it
+    loads at the next start even while AI is off)."""
+    if name == running:
+        return f'{name} is running. Choose another model first.'
+    if name == configured:
+        return f'{name} is the model this OWL loads when AI starts. Choose another model first.'
+    return None
+
+
 def model_warning(model, accelerator):
     """needs_8l_build when a Hailo-8L can't run any of the model's Hailo builds."""
     if accelerator == 'hailo8l' and model.hailo_builds and not best_hailo_build(model, accelerator):

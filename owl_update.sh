@@ -28,7 +28,7 @@
 #                      Inside the same rollback handling as everything else.
 #   --with-hailo       Set up the Hailo AI accelerator too (implies --with-ai):
 #                      runs the root-owned /usr/local/lib/owl/hailo_setup.sh
-#                      that controller/shared/setup.sh installs, then reboots
+#                      that tools/model_support_setup.sh installs, then reboots
 #                      once the update is complete so the driver loads.
 #   --yes              Manual mode: don't prompt before restarting the service
 #   --recover          Roll back a run that was cut off (power cut, reboot,
@@ -445,6 +445,10 @@ main() {
     if [[ "$WITH_HAILO" == "1" && "$NO_RESTART" == "1" ]]; then
         fail_terminal "--with-hailo needs a reboot at the end, so it cannot run with --no-restart"
     fi
+    # Checked before anything changes: an update cannot install the root helper
+    if [[ "$WITH_HAILO" == "1" ]] && { [[ ! -x "$HAILO_HELPER" ]] || ! sudo -n -l "$HAILO_HELPER" >/dev/null 2>&1; }; then
+        fail_terminal "Set up Hailo needs a one-time step on this OWL first. Over SSH, run: sudo bash ~/owl/tools/model_support_setup.sh"
+    fi
     log "Profile: $PROFILE (service=$SERVICE, venv=$VENV, deps=$REQUIREMENTS)"
     # Fixed name, so a kill -9 leftover is cleared by the next run.
     PIP_TMP="$user_home/.cache/owl-pip-tmp"
@@ -607,7 +611,7 @@ main() {
         install_ai_deps
         if [[ "$WITH_HAILO" == "1" ]]; then
             if [[ ! -x "$HAILO_HELPER" ]]; then
-                log "ERROR: $HAILO_HELPER is missing. Run the OWL setup again (controller/shared/setup.sh) so Set up Hailo can run from the dashboard."
+                log "ERROR: $HAILO_HELPER is missing. Run: sudo bash ~/owl/tools/model_support_setup.sh"
                 false  # -> ERR trap -> rollback
             fi
             log "Setting up the Hailo (driver, runtime, PCIe settings)..."
