@@ -125,7 +125,8 @@ def function(text, name):
 REROOTED = ['/boot/firmware/', '/etc/avahi/', '/etc/systemd/', '/etc/sudoers.d/',
             '/usr/local/sbin/', '/usr/local/lib/owl', '/var/lib/owl',
             '/proc/device-tree/model', '/proc/cpuinfo', '/etc/machine-id',
-            '/etc/owl-identity/']
+            '/etc/owl-identity/', '/etc/owl-release/',
+            '/home/${CURRENT_USER}/owl-setup-card.png']
 # Absolute paths left alone: never written by the script itself
 HARMLESS = {
     '/dev/null',
@@ -381,9 +382,9 @@ done''')
         assert password.endswith('\n') and self.CARD_FORMAT.match(password.strip()), password
         assert fb.setup_psk.stat().st_mode & 0o777 == 0o600
         assert not fb.setup_psk.with_name('setup_psk.new').exists()
-        # A self-built OWL has no claim card: shown once, with where to read it again
-        assert f'Setup hotspot password for this OWL: {password.strip()}' in result.stdout
-        assert f'sudo cat {fb.setup_psk}' in result.stdout
+        # A self-built OWL has no claim card in a box: arming shows one
+        assert 'Setup hotspot:  OWL-1' in result.stdout
+        assert f'Setup password: {password.strip()}' in result.stdout
 
     def test_two_units_never_get_the_same_one(self, firstboot, tmp_path_factory):
         made = set()
@@ -410,7 +411,20 @@ done''')
         assert result.returncode == 0
         assert fb.setup_psk.read_text() == 'wxyz-2345-abcd\n'
         assert 'nmcli con modify OWL-1 wifi-sec.psk wxyz-2345-abcd' in fb.box.calls()
-        assert 'wxyz-2345-abcd' not in result.stdout          # not new, so not shown
+        # A self-built OWL shows its setup card at every arm: it is needed to set up again
+        assert 'Setup password: wxyz-2345-abcd' in result.stdout
+
+    def test_a_unit_marked_as_sold_by_noktura_never_prints_it(self, firstboot):
+        """The marker the factory leaves, with no word from the caller."""
+        fb = firstboot()
+        fb.setup_psk.parent.mkdir(parents=True)
+        fb.setup_psk.write_text('wxyz-2345-abcd\n')
+        marker = fb.root / 'etc/owl-release/factory'
+        marker.parent.mkdir(parents=True)
+        marker.write_text('')
+        result = fb.run('--arm')
+        assert result.returncode == 0
+        assert 'wxyz-2345-abcd' not in result.stdout + result.stderr
 
     @pytest.mark.parametrize('content', ['short\n', 'x' * 64 + '\n'])
     def test_a_stored_file_that_is_not_a_wifi_password_stops_the_arm(self, firstboot, content):
