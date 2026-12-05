@@ -86,27 +86,25 @@ class TestRoutes:
                                                  'action': 'set_algorithm', 'value': 'gog'})
         assert resp.status_code == 400
 
-    def test_ai_install_uses_the_owls_branch(self, networked_test_client):
-        client, ctrl = networked_test_client
-        ctrl.owls_state = {'owl-1': {'connected': True, 'git_branch': 'field-3.20'},
-                           'owl-2': {'connected': True, 'git_branch': 'field-3.20'}}
-        ctrl.start_fleet_update.return_value = {'success': True, 'queued': ['owl-1', 'owl-2'],
-                                                'ref': 'field-3.20', 'with_ai': True}
-        resp = client.post('/api/ai/install', json={})
-        assert resp.status_code == 202
-        ctrl.start_fleet_update.assert_called_once_with('all', 'field-3.20', with_ai=True)
-
-    def test_ai_install_refuses_mixed_branches(self, networked_test_client):
+    def test_ai_install_installs_from_the_latest_release(self, networked_test_client):
+        """3.30: no ref named = the newest release tag, whatever branch the
+        OWLs report. A branch tip is whatever was pushed last, and a factory
+        unit refuses anything that is not a signed release."""
         client, ctrl = networked_test_client
         ctrl.owls_state = {'owl-1': {'connected': True, 'git_branch': 'main'},
                            'owl-2': {'connected': True, 'git_branch': 'field-3.20'}}
+        ctrl.start_fleet_update.return_value = {'success': True, 'queued': ['owl-1', 'owl-2'],
+                                                'ref': 'latest', 'with_ai': True}
         resp = client.post('/api/ai/install', json={})
-        assert resp.status_code == 400
-        ctrl.start_fleet_update.assert_not_called()
-        # Choosing the OWL (or a ref) resolves it
+        assert resp.status_code == 202
+        ctrl.start_fleet_update.assert_called_once_with('all', 'latest', with_ai=True)
+
+    def test_ai_install_from_a_named_branch_still_works(self, networked_test_client):
+        """A builder can still name a branch."""
+        client, ctrl = networked_test_client
         ctrl.start_fleet_update.return_value = {'success': True}
-        client.post('/api/ai/install', json={'device_ids': ['owl-1']})
-        ctrl.start_fleet_update.assert_called_once_with(['owl-1'], 'main', with_ai=True)
+        client.post('/api/ai/install', json={'device_ids': ['owl-1'], 'ref': 'field-3.20'})
+        ctrl.start_fleet_update.assert_called_once_with(['owl-1'], 'field-3.20', with_ai=True)
 
 
 @pytest.mark.unit
@@ -149,7 +147,7 @@ class TestFleetInstall:
 
 @pytest.mark.unit
 def test_set_run_on_forwards_request_id_to_the_owl(tmp_path, monkeypatch, client_for, sent):
-    # The OWL echoes it in state['model_action'] (owl-app review 2026-11-21)
+    # The OWL echoes it in state['model_action']
     ctrl = _make_controller(tmp_path, monkeypatch, {'owl-1': {'connected': True, 'ai': CPU_AI}})
     resp = client_for(ctrl).post('/api/ai/set_run_on', json={
         'device_id': 'owl-1', 'model': 'weeds', 'run_on': 'cpu', 'request_id': 'n1'})

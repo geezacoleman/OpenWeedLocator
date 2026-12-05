@@ -907,6 +907,15 @@ class TestReceiveQuota:
 # Standalone download route tests
 # ---------------------------------------------------------------------------
 
+def _paired(dashboard, app):
+    """The unit has a device token and the client sends it, as the paired
+    app does: a unit with no token refuses every guarded route (3.30)."""
+    dashboard.token_reader = lambda: 'downloads-test-token'
+    client = app.test_client()
+    client.environ_base['HTTP_X_DEVICE_TOKEN'] = 'downloads-test-token'
+    return client
+
+
 @pytest.fixture
 def standalone_dl_client(tmp_path):
     """Create a standalone Flask test client with a fake save_directory."""
@@ -942,7 +951,7 @@ def standalone_dl_client(tmp_path):
     dashboard.app = app
     dashboard.setup_routes()
 
-    return app.test_client(), save_dir
+    return _paired(dashboard, app), save_dir
 
 
 @pytest.fixture
@@ -971,7 +980,7 @@ def standalone_dl_client_subdirs(tmp_path):
                 static_folder=str(Path(__file__).resolve().parents[3] / 'controller' / 'standalone' / 'static'))
     dashboard.app = app
     dashboard.setup_routes()
-    return app.test_client(), save_dir
+    return _paired(dashboard, app), save_dir
 
 
 @pytest.mark.unit
@@ -1081,7 +1090,7 @@ class TestStandaloneDeleteSession:
 
 
 # ---------------------------------------------------------------------------
-# R2 Phase 7: streamed session ZIPs (no temp files) + delete-while-recording
+# Streamed session ZIPs (no temp files) + delete-while-recording
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit
@@ -1158,7 +1167,7 @@ def standalone_dl_client_recording(tmp_path):
                 static_folder=str(Path(__file__).resolve().parents[3] / 'controller' / 'standalone' / 'static'))
     dashboard.app = app
     dashboard.setup_routes()
-    return app.test_client(), save_dir, dashboard
+    return _paired(dashboard, app), save_dir, dashboard
 
 
 @pytest.mark.unit
@@ -1268,8 +1277,8 @@ class TestUploadSessionMethod:
         assert ctx.check_hostname is False
 
     def test_post_to_a_public_host_is_verified(self, mqtt_publisher, tmp_path):
-        # O-9 (cross-repo review 2026-09-17): POST used to skip verification on
-        # every host, including public ones reachable from a cloud command.
+        # POST used to skip verification on every host, including public
+        # ones reachable from a cloud command.
         import ssl
         captured = self._capture_upload(mqtt_publisher, tmp_path, 'POST')
         ctx = captured['context']

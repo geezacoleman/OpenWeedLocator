@@ -22,7 +22,7 @@ Priority, highest first:
 An inhibit clears the stored request (owl.py does that), so spraying never
 comes back by itself: someone has to press Start (or flip the switch) again.
 
-THESE ARE PRODUCT DECISIONS (Guy, 2026-11-07), not defaults to tidy up.
+THESE ARE PRODUCT DECISIONS, not defaults to tidy up.
 "Fail-safe" here does not mean "fail off": on_error = on is the farmer's
 choice to keep spraying, a phone leaving a standalone OWL changes nothing,
 and a networked OWL follows its controller's screen. Turning nozzles off

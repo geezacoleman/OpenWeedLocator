@@ -484,9 +484,48 @@ class TestStartup:
         assert state.state == 'await_phone'
         assert state.scan_cache[0]['ssid'] == 'HomeNet'
         nm.hotspot_up.assert_called()
-        # Fixed setup PSK re-applied so a flag-only re-arm still works
-        from controller.setup.firstboot_state import SETUP_HOTSPOT_PSK
-        nm.set_hotspot_password.assert_called_once_with(SETUP_HOTSPOT_PSK)
+        # The unit's own setup password is re-applied, so a flag-only re-arm
+        # (or an erase) puts this unit's password back
+        from controller.setup.firstboot_state import read_setup_password
+        assert read_setup_password() == 'abcd-efgh-2345'      # tests/conftest.py
+        nm.set_hotspot_password.assert_called_once_with('abcd-efgh-2345')
+
+    def test_a_unit_with_no_stored_setup_password_keeps_the_one_it_has(self, nm, state, monkeypatch, tmp_path):
+        """Armed before 3.30: nothing is stored. A password made here would
+        be shown to nobody, so the hotspot comes up as it is."""
+        import controller.setup.firstboot_state as fbs
+        monkeypatch.setattr(fbs, 'SETUP_PASSWORD_FILE', str(tmp_path / 'none'))
+        with patch('controller.setup.firstboot_state.time.sleep'):
+            state.startup()
+        assert state.state == 'await_phone'
+        nm.set_hotspot_password.assert_not_called()
+        nm.hotspot_up.assert_called()
+
+    @pytest.mark.parametrize('content', ['', 'short\n', 'x' * 64 + '\n', 'caf\u00e9-password\n', 'tab\tin-it-12\n'])
+    def test_a_file_that_is_not_a_wifi_password_is_not_used(self, tmp_path, content):
+        import controller.setup.firstboot_state as fbs
+        path = tmp_path / 'setup_psk'
+        path.write_text(content, encoding='utf-8')
+        assert fbs.read_setup_password(str(path)) is None
+
+    def test_the_stored_password_is_read_without_its_line_ending(self, tmp_path):
+        import controller.setup.firstboot_state as fbs
+        path = tmp_path / 'setup_psk'
+        path.write_bytes(b'wxyz-2345-abcd\r\n')
+        assert fbs.read_setup_password(str(path)) == 'wxyz-2345-abcd'
+
+    def test_no_shared_password_is_left_in_the_code(self):
+        """No code path may set a hotspot password two units share."""
+        from pathlib import Path
+        repo = Path(__file__).resolve().parents[3]
+        for relative in ('controller/setup/firstboot_state.py', 'controller/setup/install_firstboot.sh',
+                         'controller/shared/setup.sh', 'owl_setup.sh',
+                         'controller/standalone/settings_routes.py', 'controller/setup/setup_app.py'):
+            text = (repo / relative).read_text(encoding='utf-8')
+            # the mDNS service name and the setup card's file name are not credentials
+            text = (text.replace('_owl-setup._tcp', '').replace('owl-setup.service', '')
+                    .replace('owl-setup-card.png', ''))
+            assert 'owl-setup' not in text, relative
 
     def test_hotspot_radio_settings_fixed_before_the_ap_cycle(self, nm, state):
         with patch('controller.setup.firstboot_state.time.sleep'):
@@ -784,7 +823,7 @@ class TestControllerFinish:
 
 @pytest.mark.unit
 class TestDeviceToken:
-    """finish() mints the per-device token (R3, contract 2): all three
+    """finish() mints the per-device token: all three
     modes, returned in the finish response, written to CONTROLLER.ini
     [Security], rotated by a re-run."""
 
@@ -911,3 +950,65 @@ class TestControllerIniOwnership:
             state._fix_ini_permissions()
         assert 'Could not set CONTROLLER.ini ownership/permissions' in caplog.text
         assert not state.controller_ini.exists()
+
+
+@pytest.mark.unit
+class TestControllerJoinBrokerLogin:
+    """3.30: the rig's broker login for this OWL comes from the
+    controller's /api/fleet/reserve, relayed by the phone app in the join. It
+    is stored in CONTROLLER.ini and nothing is typed afterwards. An older app
+    or controller sends none, and the join works as before."""
+
+    PASSWORD = 'ab' * 16
+
+    def ini(self, ctrl_state):
+        import configparser
+        config = configparser.ConfigParser()
+        config.read(ctrl_state.controller_ini)
+        return config
+
+    def test_the_login_is_stored_with_the_rest_of_the_broker_settings(self, ctrl_client, ctrl_state):
+        response = ctrl_client.post('/setup/api/controller/join',
+                                    json=dict(JOIN_PAYLOAD, broker_password=self.PASSWORD))
+        assert response.status_code == 202
+        CapturingTimer.fire_all()
+        config = self.ini(ctrl_state)
+        assert config.get('MQTT', 'broker_password') == self.PASSWORD
+        assert config.get('MQTT', 'device_id') == 'owl-3'
+        assert config.get('WebDashboard', 'port') == '8000'
+
+    def test_the_join_answer_does_not_repeat_the_password(self, ctrl_client):
+        response = ctrl_client.post('/setup/api/controller/join',
+                                    json=dict(JOIN_PAYLOAD, broker_password=self.PASSWORD))
+        assert self.PASSWORD not in response.get_data(as_text=True)
+
+    def test_a_join_without_one_works_as_before(self, ctrl_client, ctrl_state):
+        assert ctrl_client.post('/setup/api/controller/join', json=JOIN_PAYLOAD).status_code == 202
+        CapturingTimer.fire_all()
+        assert not self.ini(ctrl_state).has_option('MQTT', 'broker_password')
+
+    def test_a_join_without_one_clears_the_login_of_an_earlier_rig(self, ctrl_client, ctrl_state):
+        """Left in place it would be sent to the new rig under a new name."""
+        config = self.ini(ctrl_state)
+        config.set('MQTT', 'broker_password', 'cd' * 16)
+        with open(ctrl_state.controller_ini, 'w') as handle:
+            config.write(handle)
+        ctrl_client.post('/setup/api/controller/join', json=JOIN_PAYLOAD)
+        CapturingTimer.fire_all()
+        assert not self.ini(ctrl_state).has_option('MQTT', 'broker_password')
+
+    @pytest.mark.parametrize('bad', ['short', 'has space in it 0123456789', 'new\nline0123456789abcdef',
+                                     'x' * 129, 'percent%0123456789abcdef', 12345678901234567, ['a'], {'a': 1}])
+    def test_anything_that_is_not_a_plain_password_is_refused(self, ctrl_client, ctrl_state, bad):
+        """It goes into an INI file and onto the wire: letters, digits, - and _ only."""
+        response = ctrl_client.post('/setup/api/controller/join',
+                                    json=dict(JOIN_PAYLOAD, broker_password=bad))
+        assert response.status_code == 400
+        assert 'broker_password' in response.get_json()['error']
+        CapturingTimer.fire_all()
+        assert self.ini(ctrl_state).get('MQTT', 'broker_ip') == 'localhost', 'nothing was changed'
+
+    @pytest.mark.parametrize('empty', ['', None])
+    def test_an_empty_one_is_the_same_as_none(self, ctrl_client, empty):
+        assert ctrl_client.post('/setup/api/controller/join',
+                                json=dict(JOIN_PAYLOAD, broker_password=empty)).status_code == 202

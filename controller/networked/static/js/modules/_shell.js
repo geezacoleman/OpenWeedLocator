@@ -99,6 +99,11 @@ const Shell = (function () {
         const o = owlsData[id] || seen[id] || {};
         return o.friendly_name || id;
     }
+    // On a rig that asks every OWL for a login: this one is on the rig's
+    // list but has never logged in. "Offline" alone would not say why.
+    function needsLogin(id) {
+        return !!(owlsData[id] && owlsData[id].needs_login);
+    }
     function setScope(id) {
         _scope = id;
         blocked = null;
@@ -418,7 +423,11 @@ const Shell = (function () {
             out.push(U.notice('warn', '<b>Nozzle distance not set.</b> Sprays are timed for nozzles 30 cm behind the camera. ' +
                 '<button type="button" class="lnk" data-act="offset">Set it ›</button>'));
         }
-        if (_scope !== 'all' && !(owlsData[_scope] && owlsData[_scope].connected)) {
+        if (brokerLoginError) out.push(U.notice('bad', U.esc(brokerLoginError)));
+        Object.keys(owlsData).filter((id) => needsLogin(id) && (many || id === _scope)).forEach((id) => {
+            out.push(U.notice('bad', '<b>' + U.esc(owlName(id)) + ' needs a login.</b> Join it to the rig again with the OWL app.'));
+        });
+        if (_scope !== 'all' && !needsLogin(_scope) && !(owlsData[_scope] && owlsData[_scope].connected)) {
             const s = seen[_scope] || {};
             out.push(U.notice('warn', '<b>' + U.esc(owlName(_scope)) + ' is offline.</b> ' + U.esc(U.relTime(s._seenAt ? Date.now() / 1000 - s._seenAt : null)) + '.'));
         }
@@ -588,7 +597,7 @@ const Shell = (function () {
             const o = live ? owlsData[id] : seen[id];
             const b = U.aiRunBadge(o.ai);
             html += '<button type="button" class="ou-row" data-owl="' + U.esc(id) + '"><div class="main"><span class="name">' + U.esc(owlName(id)) +
-                '</span><span class="meta">' + U.esc(live ? (o.current_model || 'No model loaded') : 'Offline') + '</span></div><span class="ou-run ' + b.cls + '">' + U.esc(b.text) + '</span></button>';
+                '</span><span class="meta">' + U.esc(live ? (o.current_model || 'No model loaded') : (needsLogin(id) ? 'Needs login' : 'Offline')) + '</span></div><span class="ou-run ' + b.cls + '">' + U.esc(b.text) + '</span></button>';
         });
         html += '</div>';
         const need = ids.filter((id) => owlsData[id] && owlsData[id].connected && U.aiReported(owlsData[id].ai) && !U.canRunAI(owlsData[id].ai));
@@ -647,7 +656,7 @@ const Shell = (function () {
             const meta = live ? U.joinSep([o.version ? 'v' + o.version : null, o.git_branch && o.git_branch !== 'unknown' ? o.git_branch : null,
                 typeof o.cpu_temp === 'number' && o.cpu_temp > 0 ? Math.round(o.cpu_temp) + ' °C' : null,
                 typeof o.cpu_percent === 'number' ? 'Load ' + Math.round(o.cpu_percent) + '%' : null,
-                typeof o.memory_percent === 'number' ? 'Memory ' + Math.round(o.memory_percent) + '%' : null]) : U.esc('Offline');
+                typeof o.memory_percent === 'number' ? 'Memory ' + Math.round(o.memory_percent) + '%' : null]) : U.esc(needsLogin(id) ? 'Needs login' : 'Offline');
             html += '<div class="ou-row"><div class="main"><span class="name">' + U.esc(owlName(id)) + '</span><span class="meta">' + meta +
                 '</span></div>' + (live ? '<button type="button" class="ou-btn ghost slim" data-restart="' + U.esc(id) + '">Restart</button>' : '') + '</div>';
         });
@@ -686,9 +695,7 @@ const Shell = (function () {
 
     async function fleetUpdateStart() {
         const ids = _scope === 'all' ? Object.keys(owlsData).filter((id) => owlsData[id] && owlsData[id].connected) : [_scope];
-        const branches = Array.from(new Set(ids.map((id) => (owlsData[id] || {}).git_branch).filter((b) => b && b !== 'unknown' && b !== 'HEAD')));
         if (!ids.length) { showToast('No OWLs connected', 'warning'); return; }
-        if (branches.length > 1) { showToast('These OWLs run different branches. Update them one at a time.', 'warning'); return; }
         const ok = await UI().confirm({
             title: ids.length === 1 ? 'Update ' + owlName(ids[0]) + '?' : 'Update ' + ids.length + ' OWLs?',
             body: 'Needs internet on the OWLs. They update one at a time and restart. A failed update rolls back.', ok: 'Update',
@@ -696,7 +703,8 @@ const Shell = (function () {
         if (!ok) return;
         fetch('/api/update', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ device_ids: _scope === 'all' ? 'all' : ids, ref: branches[0] || 'main' }),
+            // No ref: the controller sends the newest release (3.30)
+            body: JSON.stringify({ device_ids: _scope === 'all' ? 'all' : ids }),
         }).then((r) => r.json()).then((data) => {
             if (!data.success) throw new Error(data.error || 'Could not start the update');
             showToast('Updating', 'info');

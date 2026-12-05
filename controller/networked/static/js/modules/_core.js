@@ -5,6 +5,9 @@
 
 let owlsData = {};
 let mqttConnected = false;
+// Set by /api/owls when the rig is set to ask OWLs for a login but the
+// controller could not turn that on (the broker is still open)
+let brokerLoginError = null;
 let updateInterval = null;
 const UPDATE_INTERVAL = 2000;
 

@@ -36,9 +36,11 @@
     <script src="{{ url_for('static', filename='js/modules/_config.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/modules/_data_collection.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/modules/_shell.js') }}" defer></script>
-    <script src="/shared/js/widgets.js" defer></script>
     <script>var isStandalone = true;</script>
+    {% if agent_enabled %}
+    <script src="/shared/js/widgets.js" defer></script>
     <script src="/shared/js/agent.js" defer></script>
+    {% endif %}
     <script src="{{ url_for('static', filename='js/main.js') }}" defer></script>
 </head>
 <body class="ou-app">
@@ -391,6 +393,10 @@
 
         <!-- Assistant: AI chat with your own API key -->
         <div class="ou-panel" id="panel-assistant">
+            {% if not agent_enabled %}
+            <div class="ou-panel-head"><h2>Assistant</h2><small>Off</small></div>
+            <p class="ou-hint" id="agentOffNote">{{ agent_note }}</p>
+            {% else %}
             <div class="ou-panel-head"><h2>Assistant</h2><small>Uses your own API key</small></div>
             <div id="adv-agent">
                 <div class="agent-panel" id="agent">
@@ -430,6 +436,7 @@
                     </div>
                 </div>
             </div>
+            {% endif %}
         </div>
     </section>
     <div data-widget-slot="dashboard_footer" class="widget-slot"></div>

@@ -278,3 +278,17 @@ class TestNmcliArgsHidden:
         with pytest.raises(NetworkManagerError) as err:
             NetworkManager(runner=runner)._run(['con', 'modify', 'x', 'wifi-sec.psk', 'hunter44'])
         assert 'hunter44' not in str(err.value) and '[hidden]' in str(err.value)
+
+
+def test_the_security_event_log_goes_in_the_bundle(tmp_path):
+    """3.30: both files, so support sees the latest 1,000 events."""
+    (tmp_path / 'security').mkdir()
+    (tmp_path / 'security' / 'security.jsonl').write_text('{"seq": 1001}\n')
+    (tmp_path / 'security' / 'security.1.jsonl').write_text('{"seq": 1}\n')
+    names = [arc for arc, _, _ in sb.owl_log_files(tmp_path)]
+    assert 'logs/security/security.jsonl' in names
+    assert 'logs/security/security.1.jsonl' in names
+
+
+def test_a_unit_with_no_security_log_yet_builds_a_bundle(tmp_path):
+    assert not [arc for arc, _, _ in sb.owl_log_files(tmp_path) if 'security' in arc]

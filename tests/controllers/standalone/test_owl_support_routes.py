@@ -44,11 +44,15 @@ class TestSupportBundleRoutes:
         assert client.post('/api/support/bundle', json={}).status_code == 403
         assert not build.called
 
-    def test_tokenless_unit_may_build(self, client):
-        """Pinned: no token configured = legacy allow, like every guarded route."""
-        client, dashboard, _ = client
+    def test_a_unit_with_no_token_refuses(self, client):
+        """3.30: no token used to mean no guard, here as on every guarded route."""
+        client, dashboard, build = client
         dashboard.token_reader = lambda: None
-        assert client.post('/api/support/bundle', json={}).status_code == 200
+        response = client.post('/api/support/bundle', json={},
+                               headers={'X-Device-Token': TOKEN})
+        assert response.status_code == 403
+        assert response.get_json()['error'] == 'device_token_missing'
+        assert not build.called
 
     def test_build_then_download_by_ticket(self, client):
         client, _, build = client

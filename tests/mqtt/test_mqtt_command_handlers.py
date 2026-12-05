@@ -977,7 +977,7 @@ class TestUpdateSoftware:
 
     @pytest.mark.parametrize('bad_ref', [
         '../etc/passwd', 'a..b', 'https://evil.com/repo', 'main; rm -rf x',
-        '-rf', '', 'branch name with spaces',
+        '-rf', 'branch name with spaces',
     ])
     def test_invalid_ref_rejected(self, mqtt_publisher, mock_owl, bad_ref, caplog):
         import logging
@@ -988,6 +988,20 @@ class TestUpdateSoftware:
         mock_popen.assert_not_called()
         assert mqtt_publisher.state['software_update']['status'] == 'error'
         assert any('update_software refused' in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize('command', [
+        {'action': 'update_software', 'request_id': 'r'},
+        {'action': 'update_software', 'ref': '', 'request_id': 'r'},
+        {'action': 'update_software', 'ref': None, 'request_id': 'r'},
+    ])
+    def test_no_ref_means_the_latest_release(self, mqtt_publisher, mock_owl, command):
+        """3.30: an update with no ref named installs the newest release, the
+        same as the dashboard, instead of being refused."""
+        with patch('subprocess.Popen') as mock_popen:
+            mqtt_publisher._handle_command(command)
+        argv = mock_popen.call_args[0][0]
+        assert argv[argv.index('--ref') + 1] == 'latest'
+        assert mqtt_publisher.state['software_update']['ref'] == 'latest'
 
     def test_refused_while_update_in_progress(self, mqtt_publisher, mock_owl, tmp_path):
         mqtt_publisher._update_status_path = tmp_path / 'absent.json'

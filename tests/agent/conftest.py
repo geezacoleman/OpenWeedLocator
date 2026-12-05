@@ -101,6 +101,12 @@ def networked_app(monkeypatch, tmp_path):
 
     ctrl = agent_fakes.central(tmp_path)
     monkeypatch.setattr(net_mod, 'controller', ctrl)
+    # The assistant is off unless [Agent] enable = True (3.30): switch it on
+    # the way the module does at import, and put it back off afterwards.
+    monkeypatch.setattr(net_mod, 'agent_on', True)
+    monkeypatch.setattr(net_mod, 'agent_engine', None)
+    monkeypatch.setattr(net_mod, 'widget_manager', None)
+    net_mod.start_agent()
     engine = net_mod.agent_engine
     widgets = _fresh_engine(monkeypatch, engine, tmp_path)
     monkeypatch.setattr(net_mod, 'widget_manager', widgets)
@@ -117,6 +123,9 @@ def standalone_app(monkeypatch, tmp_path, standalone_test_client):
     agent engine and its real DashMQTTSubscriber (connected, no broker)."""
     client, dashboard, _ = standalone_test_client
     dashboard.mqtt_client.connected = True
+    # Off unless [Agent] enable = True (3.30): switch it on as the owner would.
+    dashboard.agent_enabled = True
+    dashboard.start_agent()
     engine = dashboard.agent_engine
     widgets = _fresh_engine(monkeypatch, engine, tmp_path)
     dashboard.widget_manager = widgets

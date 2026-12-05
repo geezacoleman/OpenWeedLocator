@@ -545,3 +545,95 @@ def test_setup_sh_hotspot_priority_matches_the_constant():
     setup = (Path(__file__).resolve().parents[2] / 'controller' / 'shared'
              / 'setup.sh').read_text(encoding='utf-8')
     assert f'connection.autoconnect-priority {HOTSPOT_AUTOCONNECT_PRIORITY}' in setup
+
+
+@pytest.fixture
+def factory_manager(runner):
+    """The manager on a factory unit: 2.4 GHz only (3.30)."""
+    return NetworkManager(runner=runner, only_24ghz=True)
+
+
+@pytest.mark.unit
+class TestOnly24GHz:
+    """A factory unit's one transmitter is 2.4 GHz Wi-Fi. A self-built OWL
+    keeps both bands: every test above runs with the limit off."""
+
+    def test_the_kind_of_unit_decides(self, runner, monkeypatch, tmp_path):
+        marker = tmp_path / 'factory'
+        monkeypatch.setenv('OWL_FACTORY_MARKER', str(marker))
+        assert NetworkManager(runner=runner).only_24ghz is False
+        marker.write_text('')
+        assert NetworkManager(runner=runner).only_24ghz is True
+
+    def test_a_self_built_owl_scans_and_joins_as_before(self, manager, runner):
+        runner.queue(stdout='Shed:90:WPA2\n')
+        manager.scan()
+        manager.add_wifi_connection('Shed', 'secret123')
+        history = runner.argv_history()
+        assert history[0] == 'nmcli -t -f SSID,SIGNAL,SECURITY dev wifi list --rescan no'
+        assert not any('802-11-wireless.band' in call for call in history)
+        assert manager.pin_client_profiles_to_24ghz() == []
+
+    def test_scan_leaves_out_5ghz_networks(self, factory_manager, runner):
+        runner.queue(stdout='Shed:90:WPA2:2437 MHz\nOffice5G:95:WPA2:5180 MHz\n')
+        assert [n['ssid'] for n in factory_manager.scan()] == ['Shed']
+        assert runner.calls[0][3] == 'SSID,SIGNAL,SECURITY,FREQ'
+
+    def test_a_dual_band_network_shows_its_24ghz_signal(self, factory_manager, runner):
+        runner.queue(stdout='Farm:95:WPA2:5180 MHz\nFarm:60:WPA2:2412 MHz\n')
+        assert factory_manager.scan() == [{'ssid': 'Farm', 'signal': 60, 'security': 'WPA2'}]
+
+    def test_a_row_with_no_frequency_is_kept(self, factory_manager, runner):
+        runner.queue(stdout='Shed:90:WPA2\nBarn:70:WPA2:\n')
+        assert [n['ssid'] for n in factory_manager.scan()] == ['Shed', 'Barn']
+
+    def test_a_new_profile_is_pinned_to_24ghz(self, factory_manager, runner):
+        factory_manager.add_wifi_connection('Shed', 'secret123')
+        assert runner.argv_history()[1] == ('nmcli con add type wifi ifname wlan0 con-name Shed '
+                                           'ssid Shed 802-11-wireless.band bg')
+
+    def test_a_failed_join_to_a_5ghz_only_network_says_why(self, factory_manager, runner):
+        factory_manager.add_wifi_connection('Office5G', 'secret123', con_name='owl-phone-internet')
+        runner.when(lambda argv: 'up' in argv, returncode=4, stderr='Error: Timeout expired')
+        runner.when(lambda argv: 'SSID,FREQ' in argv,
+                    stdout='Office5G:5180 MHz\nOffice5G:5500 MHz\nShed:2437 MHz\n')
+        assert factory_manager.activate_connection('owl-phone-internet') is False
+        assert factory_manager.last_error == 'wifi_5ghz_only'
+
+    @pytest.mark.parametrize('visible', [
+        'Farm:5180 MHz\nFarm:2412 MHz\n',      # dual band: the failure is something else
+        'Shed:2437 MHz\n',                     # not in range at all
+        '',
+    ])
+    def test_any_other_failed_join_keeps_its_own_reason(self, factory_manager, runner, visible):
+        factory_manager.add_wifi_connection('Farm', 'wrong-password')
+        runner.when(lambda argv: 'up' in argv, returncode=4,
+                    stderr='Error: Secrets were required, but not provided.')
+        runner.when(lambda argv: 'SSID,FREQ' in argv, stdout=visible)
+        assert factory_manager.activate_connection('Farm') is False
+        assert factory_manager.last_error == 'auth'
+
+    def test_a_scan_that_fails_after_a_failed_join_changes_nothing(self, factory_manager, runner):
+        runner.when(lambda argv: 'up' in argv, returncode=4, stderr='Error: Timeout expired')
+        runner.when(lambda argv: 'SSID,FREQ' in argv, returncode=1, stderr='Error: device busy')
+        assert factory_manager.activate_connection('Farm') is False
+        assert factory_manager.last_error == 'timeout'
+
+    def test_saved_networks_are_pinned_and_the_hotspot_is_left_alone(self, factory_manager, runner):
+        runner.when(lambda argv: 'NAME,TYPE,AUTOCONNECT,AUTOCONNECT-PRIORITY' in argv,
+                    stdout='OWL-1A2B:802-11-wireless:yes:10\n'
+                           'Shed:802-11-wireless:yes:200\n'
+                           'Pinned:802-11-wireless:yes:200\n'
+                           'Wired connection 1:802-3-ethernet:yes:0\n')
+        modes = {'OWL-1A2B': ('ap', 'bg'), 'Shed': ('infrastructure', ''), 'Pinned': ('infrastructure', 'bg')}
+        for name, (mode, band) in modes.items():
+            runner.when(lambda argv, name=name: argv[-3:] == ['con', 'show', name],
+                        stdout=f'802-11-wireless.mode:{mode}\n802-11-wireless.band:{band}\n')
+        assert factory_manager.pin_client_profiles_to_24ghz() == ['Shed']
+        modifies = [call for call in runner.argv_history() if ' modify ' in call]
+        assert modifies == ['nmcli con modify Shed 802-11-wireless.band bg']
+
+    def test_message_and_kind_for_the_app(self):
+        from utils.network_manager import ONLY_24GHZ, ONLY_24GHZ_MESSAGE
+        assert ONLY_24GHZ == 'wifi_5ghz_only'
+        assert ONLY_24GHZ_MESSAGE == 'This OWL uses 2.4 GHz Wi-Fi only.'

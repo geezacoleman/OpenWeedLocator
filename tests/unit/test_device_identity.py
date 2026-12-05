@@ -101,3 +101,19 @@ class TestReadIdentity:
     def test_serial_shape(self, tmp_path):
         (tmp_path / 'noktura_serial').write_text('OWL-2026-000042')
         assert read_identity(tmp_path)['noktura_serial'] == 'OWL-2026-000042'
+
+    @pytest.mark.parametrize('serial', ['OWL-7F3A-A001', 'OWL-0000-Z999', 'OWL-2026-000042'])
+    def test_the_label_serial_is_a_serial_too(self, tmp_path, serial):
+        (tmp_path / 'noktura_serial').write_text(serial + '\n')
+        assert read_identity(tmp_path)['noktura_serial'] == serial
+
+    @pytest.mark.parametrize('serial', ['OWL-7f3a-A001', 'OWL-7F3G-A001', 'OWL-7F3A-a001', 'OWL-7F3A-A01',
+                                        'OWL-7F3A-A0011', 'OWL-7F3A-A001 x', 'owl-7f3a-a001'])
+    def test_near_misses_are_not_serials(self, tmp_path, serial):
+        (tmp_path / 'noktura_serial').write_text(serial)
+        assert read_identity(tmp_path)['noktura_serial'] is None
+
+    def test_a_unit_linked_under_its_label_serial_reports_it(self, tmp_path):
+        ini = tmp_path / 'CONTROLLER.ini'
+        ini.write_text('[Cloud]\nenable = True\ndevice_id = owl-7f3a-a001\n')
+        assert read_identity(tmp_path / 'none', controller_ini=ini)['noktura_serial'] == 'OWL-7F3A-A001'

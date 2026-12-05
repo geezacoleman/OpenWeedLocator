@@ -107,3 +107,25 @@ class TestDashSubscriber:
         sent = json.loads(subscriber.client.publish.call_args.args[1])
         assert sent == {'action': 'set_config_section', 'section': 'System',
                         'params': {'on_error': 'on'}}
+
+
+# ---- 3.30: operating system updates waiting for the next start -------------------
+
+@pytest.mark.unit
+def test_pending_os_updates_are_in_the_published_state(mqtt_publisher, monkeypatch):
+    """The app and the controller screen show the count; the OWL reads it once
+    a minute beside the internet check, never in the detection loop."""
+    import utils.mqtt_manager as mm
+    assert mqtt_publisher.state['os_updates_pending'] == 0
+    monkeypatch.setattr(mm.software_update, 'os_updates_status',
+                        lambda: {'available': True, 'pending': 3, 'can_postpone': True, 'skip_next': False})
+    monkeypatch.setattr(mm, 'cloud_storage_host', lambda: None)
+    monkeypatch.setattr('utils.cloud_provision.clock_synced', lambda: True)
+
+    def one_pass(_seconds):
+        mqtt_publisher.running = False
+    monkeypatch.setattr(mm.time, 'sleep', one_pass)
+    mqtt_publisher.running = True
+    mqtt_publisher._connectivity_loop()
+    assert mqtt_publisher.state['os_updates_pending'] == 3
+    assert mqtt_publisher.state['clock_synced'] is True

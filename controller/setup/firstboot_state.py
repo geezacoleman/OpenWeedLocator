@@ -54,9 +54,26 @@ RUN_ID_PATTERN = r'^run-[0-9a-f]{12}$'
 HOTSPOT_RETRY_S = 30        # retry cadence when the setup AP cannot come up
 REVERT_HOTSPOT_ATTEMPTS = 3  # hotspot_up tries before a failed join gives up
 
-# Fixed password every unconfigured OWL uses; baked into the phone app.
+# This unit's own setup hotspot password (3.30): random, root-only, printed on
+# the claim card. Made by install_firstboot.sh (or written by the factory
+# tool); this service, which runs as root, only reads it. Every start of an
+# armed unit puts the hotspot back on it, which is how a re-arm or an erase
+# restores this unit's password and never one that two units share.
 # Replaced by a user-chosen password at finish(standalone).
-SETUP_HOTSPOT_PSK = 'owl-setup'
+SETUP_PASSWORD_FILE = '/etc/owl-identity/setup_psk'
+
+
+def read_setup_password(path=None):
+    """This unit's setup hotspot password, or None when it has none (armed
+    before 3.30) or the file does not hold a Wi-Fi password."""
+    try:
+        with open(path or SETUP_PASSWORD_FILE, encoding='utf-8') as f:
+            password = f.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if 8 <= len(password) <= 63 and password.isascii() and password.isprintable():
+        return password
+    return None
 
 # Production camera sensor — must match CAMERA_OVERLAY in
 # install_firstboot.sh (the dtoverlay it writes to config.txt on CM5).
@@ -334,13 +351,23 @@ class FirstBootState:
         logger.info("First-boot hotspot up; %d networks cached", len(self.scan_cache))
 
     def _raise_setup_hotspot(self):
-        """Apply the fixed setup PSK, which re-applies the profile and
-        brings the AP up. Returns success instead of raising: a crash here
-        would restart-loop the service with no AP for the phone to join,
-        and retrying is the only self-service recovery an unattended unit
-        has."""
+        """Put the hotspot on this unit's own setup password, which
+        re-applies the profile and brings the AP up. Returns success instead
+        of raising: a crash here would restart-loop the service with no AP
+        for the phone to join, and retrying is the only self-service recovery
+        an unattended unit has.
+
+        A unit with no stored setup password (armed before 3.30) keeps the
+        hotspot password it has: making a new one here would lock its owner
+        out, because nobody would be shown it."""
         try:
-            self.nm.set_hotspot_password(SETUP_HOTSPOT_PSK)
+            password = read_setup_password()
+            if password:
+                self.nm.set_hotspot_password(password)
+            else:
+                logger.warning("No setup password stored on this unit (%s); the hotspot "
+                               "keeps the password it has", SETUP_PASSWORD_FILE)
+                self.nm.hotspot_up()
             return True
         except Exception as e:
             logger.critical("Could not raise the setup hotspot: %s", e)
@@ -426,7 +453,8 @@ class FirstBootState:
         """Schedule the hotspot->rig-network switch for a controller join.
 
         params: {ssid, password, device_id, static_ip, gateway,
-                 subnet_prefix, dns, broker_ip, broker_port} — produced by
+                 subnet_prefix, dns, broker_ip, broker_port,
+                 broker_password} — produced by
         the controller's /api/fleet/reserve and validated by the route.
         """
         with self._lock:
@@ -589,6 +617,12 @@ class FirstBootState:
         config.set('MQTT', 'broker_ip', params['broker_ip'])
         config.set('MQTT', 'broker_port', str(params.get('broker_port', 1883)))
         config.set('MQTT', 'device_id', params['device_id'])
+        # The rig's broker login (3.30). A join that brings none clears an
+        # old one: it belonged to another rig or to an earlier identity.
+        if params.get('broker_password'):
+            config.set('MQTT', 'broker_password', params['broker_password'])
+        else:
+            config.remove_option('MQTT', 'broker_password')
         config.set('Network', 'mode', 'networked')
         config.set('Network', 'static_ip', params['static_ip'])
         config.set('Network', 'controller_ip', params['broker_ip'])
@@ -750,7 +784,7 @@ class FirstBootState:
 
         Read from CONTROLLER.ini [Cloud], the source of truth: the persisted
         state file survives re-arming and used to report a site the unit had
-        since left (O-18). provisioned_at comes from this setup run when it
+        since left. provisioned_at comes from this setup run when it
         provisioned the same site."""
         cloud = cloud_provision.read_cloud_config(self.controller_ini)
         if not cloud['enabled'] or not cloud['device_id']:

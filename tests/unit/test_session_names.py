@@ -1,4 +1,4 @@
-"""Session folder names (field round 2026-10-15): sHHMMSS_<owl>_<serial4>, so
+"""Session folder names: sHHMMSS_<owl>_<serial4>, so
 two OWLs started by one tap on the controller no longer share a name. Old
 session_HHMMSS folders keep working everywhere. Noktura validates the same
 shapes (SESSION_ID_RE, its spec 6.2a)."""

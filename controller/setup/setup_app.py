@@ -5,11 +5,11 @@ A deliberately small Flask app served only while the first-boot flag
 exists (see owl-firstboot.service, ConditionPathExists). The OWL phone
 app talks to it over the OWL-XXXX hotspot at https://10.42.0.1:8088.
 
-Transport and session (contract 5, cross-repo review 2026-09-17, O-5):
+Transport and session (contract 5):
   - HTTPS with the dashboard's self-signed certificate
-    (/etc/ssl/certs/owl.crt). The hotspot PSK during setup is the public
-    `owl-setup`, so plain HTTP let anyone nearby read the Wi-Fi and Noktura
-    passwords the app sends. An active impersonator is still possible until
+    (/etc/ssl/certs/owl.crt). Before 3.30 every unit shared one setup
+    hotspot password, so plain HTTP let anyone nearby read the Wi-Fi and
+    Noktura passwords the app sends. An active impersonator is still possible until
     the app pins the unit's certificate (trust chain Phase A).
   - A setup session: the first phone to POST /setup/api/session gets a
     token; every route that changes the unit requires it in X-Setup-Session.
@@ -47,6 +47,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from utils import security_log  # noqa: E402
 from utils.network_manager import NetworkManager, NetworkManagerError  # noqa: E402
 from utils.device_identity import get_device_serial, read_identity  # noqa: E402
 from utils.cloud_provision import (  # noqa: E402
@@ -170,6 +171,13 @@ def create_app(network_manager=None, state=None, flag_path=None, state_file=None
     # Flask answers OPTIONS preflights automatically for defined routes;
     # after_request above decorates them with the CORS headers.
 
+    @app.after_request
+    def security_event(response):
+        # The setup routes and their events are in utils/security_log.py
+        security_log.http_event(request.method, request.path, response.status_code,
+                                address=request.remote_addr, interface='setup')
+        return response
+
     @app.before_request
     def mark_setup_started():
         if request.method != 'OPTIONS':
@@ -226,8 +234,8 @@ def create_app(network_manager=None, state=None, flag_path=None, state_file=None
     def identity():
         # Same body as the dashboard's GET /api/identity, available during
         # first boot: the phone app sends this PEM to Noktura when a maker
-        # registers a unit Noktura has never seen (community registration,
-        # decided 2026-09-17). A public key is public; read-only, no session.
+        # registers a unit Noktura has never seen (community registration).
+        # A public key is public; read-only, no session.
         return jsonify({'success': True, 'identity': read_identity(include_pem=True)})
 
     @app.route('/setup/api/camera/frame')
@@ -358,6 +366,12 @@ def create_app(network_manager=None, state=None, flag_path=None, state_file=None
                 ipaddress.ip_address(dns)
             except ValueError:
                 return jsonify({'success': False, 'error': 'Invalid dns'}), 400
+        # The rig's broker login for this OWL (3.30), from the controller's
+        # /api/fleet/reserve. Absent from an older app or controller.
+        broker_password = data.get('broker_password') or ''
+        if not isinstance(broker_password, str) or (
+                broker_password and not re.match(r'^[A-Za-z0-9_-]{16,128}$', broker_password)):
+            return jsonify({'success': False, 'error': 'Invalid broker_password'}), 400
         try:
             fb.request_join_controller({
                 'ssid': data['ssid'].strip(),
@@ -369,6 +383,7 @@ def create_app(network_manager=None, state=None, flag_path=None, state_file=None
                 'dns': dns,
                 'broker_ip': data['broker_ip'],
                 'broker_port': broker_port,
+                'broker_password': broker_password or None,
             })
         except RuntimeError as e:
             return jsonify({'success': False, 'error': str(e)}), 409

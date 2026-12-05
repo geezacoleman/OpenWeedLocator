@@ -351,6 +351,11 @@ def owl_log_files(log_dir=LOG_DIR):
     if updates.is_dir():
         for path in sorted(updates.glob('*.log'), key=lambda p: p.stat().st_mtime, reverse=True)[:2]:
             files.append((f'logs/updates/{path.name}', str(path), UPDATE_LOG_TAIL))
+    # The security event log, both files: it is small, and it is the record of
+    # who changed what (it holds no secrets, and is redacted like the rest)
+    for name in ('security.jsonl', 'security.1.jsonl'):
+        if (log_dir / 'security' / name).is_file():
+            files.append((f'logs/security/{name}', str(log_dir / 'security' / name), UPDATE_LOG_TAIL))
     return files
 
 

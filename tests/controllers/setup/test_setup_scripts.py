@@ -124,10 +124,12 @@ def function(text, name):
 # Absolute paths the script touches, re-rooted under tmp_path
 REROOTED = ['/boot/firmware/', '/etc/avahi/', '/etc/systemd/', '/etc/sudoers.d/',
             '/usr/local/sbin/', '/usr/local/lib/owl', '/var/lib/owl',
-            '/proc/device-tree/model', '/proc/cpuinfo', '/etc/machine-id']
+            '/proc/device-tree/model', '/proc/cpuinfo', '/etc/machine-id',
+            '/etc/owl-identity/']
 # Absolute paths left alone: never written by the script itself
 HARMLESS = {
     '/dev/null',
+    '/dev/urandom',                                   # read for the setup password
     '/dev/ttyAMA3',                                   # only tested with -e
     '/usr/bin/python3',                               # text of the fallback unit
     '/home/${CURRENT_USER}/.virtualenvs/owl/bin',     # text of the unit's ExecStart
@@ -197,6 +199,7 @@ class Firstboot:
         self.rearm = self.root / 'usr/local/sbin/owl-firstboot-arm'
         self.cloud_helper = self.root / 'usr/local/sbin/owl-cloud-provision'
         self.state_json = self.root / 'var/lib/owl/firstboot_state.json'
+        self.setup_psk = self.root / 'etc/owl-identity/setup_psk'
         self.env = {'HOTSPOT': hotspot}
 
         box.stub('nmcli', '''case "$*" in
@@ -276,7 +279,7 @@ class TestArm:
 
         calls = fb.box.calls()
         assert 'systemctl enable owl-firstboot.service' in calls
-        assert 'nmcli con modify OWL-1 wifi-sec.psk owl-setup' in calls
+        assert f'nmcli con modify OWL-1 wifi-sec.psk {fb.setup_psk.read_text().strip()}' in calls
         assert 'ufw allow 8088/tcp' in calls
         assert '<type>_owl-setup._tcp</type>' in fb.avahi.read_text()
         assert '<port>8088</port>' in fb.avahi.read_text()
@@ -365,6 +368,114 @@ done''')
         result = fb.run('--ship')
         assert result.returncode == 1 and "Unknown option '--ship'" in result.stdout
         assert nothing_armed(fb)
+
+    # -- A1 (3.30): each unit has its own setup hotspot password ------------
+
+    CARD_FORMAT = re.compile(r'^[a-hjkmnp-z2-9]{4}-[a-hjkmnp-z2-9]{4}-[a-hjkmnp-z2-9]{4}$')
+
+    def test_arming_makes_the_unit_its_own_setup_password(self, firstboot):
+        fb = firstboot()
+        result = fb.run('--arm')
+        assert result.returncode == 0, result.stdout + result.stderr
+        password = fb.setup_psk.read_text()
+        assert password.endswith('\n') and self.CARD_FORMAT.match(password.strip()), password
+        assert fb.setup_psk.stat().st_mode & 0o777 == 0o600
+        assert not fb.setup_psk.with_name('setup_psk.new').exists()
+        # A self-built OWL has no claim card: shown once, with where to read it again
+        assert f'Setup hotspot password for this OWL: {password.strip()}' in result.stdout
+        assert f'sudo cat {fb.setup_psk}' in result.stdout
+
+    def test_two_units_never_get_the_same_one(self, firstboot, tmp_path_factory):
+        made = set()
+        for _ in range(3):
+            fb = Firstboot(Box(tmp_path_factory.mktemp('unit')))
+            assert fb.run('--arm').returncode == 0
+            made.add(fb.setup_psk.read_text())
+        assert len(made) == 3
+
+    def test_a_factory_unit_never_prints_it(self, firstboot):
+        """The install log is a file in the owl user's home."""
+        fb = firstboot()
+        result = fb.run('--arm', OWL_FACTORY=1)
+        assert result.returncode == 0
+        assert fb.setup_psk.read_text().strip() not in result.stdout + result.stderr
+
+    def test_a_password_already_on_the_unit_is_kept(self, firstboot):
+        """Written by the factory tool, or by an earlier arm: re-arming puts
+        this password back, it never makes another."""
+        fb = firstboot()
+        fb.setup_psk.parent.mkdir(parents=True)
+        fb.setup_psk.write_text('wxyz-2345-abcd\n')
+        result = fb.run('--arm')
+        assert result.returncode == 0
+        assert fb.setup_psk.read_text() == 'wxyz-2345-abcd\n'
+        assert 'nmcli con modify OWL-1 wifi-sec.psk wxyz-2345-abcd' in fb.box.calls()
+        assert 'wxyz-2345-abcd' not in result.stdout          # not new, so not shown
+
+    @pytest.mark.parametrize('content', ['short\n', 'x' * 64 + '\n'])
+    def test_a_stored_file_that_is_not_a_wifi_password_stops_the_arm(self, firstboot, content):
+        fb = firstboot()
+        fb.setup_psk.parent.mkdir(parents=True)
+        fb.setup_psk.write_text(content)
+        result = fb.run('--arm')
+        assert result.returncode == 1
+        assert 'No setup password for this unit. Nothing was armed.' in result.stdout
+        assert nothing_armed(fb)
+        assert fb.setup_psk.read_text() == content            # not replaced behind anyone's back
+        assert fb.box.calls('nmcli con modify') == []
+
+    def test_setup_password_mode_makes_one_and_prints_nothing_secret(self, firstboot):
+        """controller/shared/setup.sh --factory runs this before it creates the hotspot."""
+        fb = firstboot()
+        result = fb.run('--setup-password')
+        assert result.returncode == 0, result.stdout + result.stderr
+        password = fb.setup_psk.read_text().strip()
+        assert self.CARD_FORMAT.match(password)
+        assert password not in result.stdout + result.stderr
+        assert nothing_armed(fb) and fb.box.calls('nmcli con modify') == []
+        # and again: the same one
+        assert fb.run('--setup-password').returncode == 0
+        assert fb.setup_psk.read_text().strip() == password
+
+    def test_the_rearm_helper_holds_no_password(self, firstboot):
+        fb = firstboot()
+        assert fb.run('--arm').returncode == 0
+        assert fb.setup_psk.read_text().strip() not in fb.rearm.read_text()
+
+
+class TestFactorySetupPassword:
+    """controller/shared/setup.sh --factory: the hotspot is created on the
+    unit's own setup password, which is never typed on a command line (sudo
+    logs those) and never shared between units."""
+
+    def test_the_factory_install_passes_no_password(self):
+        owl_setup = source('owl_setup.sh')
+        call = owl_setup[owl_setup.index('--mode standalone'):]
+        call = call[:call.index('--yes')]
+        assert '--factory' in call and '--password' not in call
+
+    def test_factory_mode_reads_the_units_own_password(self):
+        shared = source('controller/shared/setup.sh')
+        block = between(shared, 'WIFI_PASSWORD="${CLI_PASSWORD}"', 'Non-interactive standalone setup')
+        assert 'install_firstboot.sh" --setup-password' in block
+        assert 'WIFI_PASSWORD=$(head -n 1 "$SETUP_PSK_FILE"' in block
+        assert 'SETUP_PSK_FILE="/etc/owl-identity/setup_psk"' in shared
+        first = source('controller/setup/install_firstboot.sh')
+        assert 'SETUP_PSK_FILE="/etc/owl-identity/setup_psk"' in first
+
+    def test_factory_mode_refuses_a_typed_password(self, box):
+        shared = source('controller/shared/setup.sh')
+        check = between(shared, 'if [[ "$NONINTERACTIVE" == "1" ]]; then', '# This unit\'s own setup hotspot password')
+        probe = PRELUDE + 'NONINTERACTIVE=1; CLI_MODE=standalone; FACTORY="$1"; CLI_PASSWORD="$2"\n' + check + 'echo passed\n'
+        assert 'do not pass --password' in box.run(probe, ['1', 'typed-on-argv']).stdout
+        assert box.run(probe, ['1', '']).stdout.strip() == 'passed'
+        # a builder's scripted install still needs one
+        assert 'at least 8 characters' in box.run(probe, ['0', '']).stdout
+        assert box.run(probe, ['0', 'longenough1']).stdout.strip() == 'passed'
+
+    def test_arming_from_the_factory_install_is_told_it_is_one(self):
+        shared = source('controller/shared/setup.sh')
+        assert 'OWL_FACTORY="$FACTORY" bash "${FIRSTBOOT_SCRIPT}" --arm' in shared
 
 
 class TestDisarm:
@@ -892,7 +1003,7 @@ class TestShipGate:
         ('OPENCV', 'OpenCV install'), ('OWL_DEPS', 'OWL dependencies'),
         ('DASHBOARD_DEPS', 'dashboard dependencies'), ('DASHBOARD', 'dashboard/first-boot setup'),
         ('GPS', 'nRF9151 GPS setup'), ('WIFI_COUNTRY', 'Wi-Fi country'),
-        ('HAILO', 'Hailo-8 setup'),
+        ('HAILO', 'Hailo setup'),
     ])
     def test_a_critical_failure_blocks_the_ship_and_skips_the_cleanup(self, gate, box, failed, named):
         """Cleanup deletes the WiFi profiles: skipping it keeps a failed
@@ -935,8 +1046,7 @@ STOCK_CMDLINE = 'console=serial0,115200 console=tty1 root=PARTUUID=abcd-02 rootf
 
 class TestHailoSetup:
     """tools/hailo_setup.sh, run whole in a scratch root with stub commands.
-    The settings are the ones that survived the CM5 bring-up (handover of
-    2026-10-12): PCIe on and left at Gen 2, ASPM off, the 4.23.0 driver
+    The settings are the ones that survived the CM5 bring-up: PCIe on and left at Gen 2, ASPM off, the 4.23.0 driver
     patched for the mmap lock and held. Install is safe to re-run; --check
     stops at the first layer that fails."""
 
@@ -1083,7 +1193,7 @@ class TestHailoSetup:
         ('no_card', 'enumeration', 'no Hailo card on PCIe'),
         ('no_device', 'driver', 'the driver did not load'),
         ('unpatched', 'driver', 'not patched'),
-        ('other_chip', 'firmware', "reports 'hailo8l', not hailo8"),
+        ('other_chip', 'firmware', "reports 'hailo15h', not hailo8 or hailo8l"),
         ('second_run', 'benchmark', 'run 2 of 3 failed'),
         ('rwsem', 'benchmark', 'the unpatched driver is the one loaded'),
         ('throttled', 'benchmark', 'power trouble under load'),
@@ -1098,7 +1208,7 @@ class TestHailoSetup:
         elif fault == 'unpatched':
             (root / 'usr/src/hailo_pci-4.23.0/linux/vdma/memory.c').write_text('\n' * 170 + 'find_vma\n')
         elif fault == 'other_chip':
-            (state / 'chip').write_text('HAILO8L')
+            (state / 'chip').write_text('HAILO15H')
         elif fault == 'second_run':
             (state / 'fail_on_run').write_text('2')
         elif fault == 'rwsem':
@@ -1124,7 +1234,7 @@ class TestHailoSetup:
         assert box.run(text).stdout.strip().splitlines()[-1] == 'RC=0 ERROR=[]'
         assert box.calls() == ['sudo bash /opt/owl/tools/hailo_setup.sh']
         box.stub('sudo', 'exit 1')
-        assert box.run(text).stdout.strip().splitlines()[-1] == 'RC=1 ERROR=[Hailo-8 setup failed]'
+        assert box.run(text).stdout.strip().splitlines()[-1] == 'RC=1 ERROR=[Hailo setup failed]'
 
 
 class TestMakerIdentityStep:

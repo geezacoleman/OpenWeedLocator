@@ -166,6 +166,7 @@ async function updateDashboard() {
 
         const data = await res.json();
         mqttConnected = !!data.mqtt_connected;
+        brokerLoginError = data.login_error || null;
 
         owlsData = data.owls || {};
 

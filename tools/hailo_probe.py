@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Hailo bench probe: the plan's bench gate (docs/HAILO_PLAN.md §9) in one run.
+Hailo bench probe: the bench checks in one run.
 
     python tools/hailo_probe.py --model models/weeds_hailo_model \\
         [--cpu-model models/weeds.pt] [--model2 models/other_hailo_model] \\

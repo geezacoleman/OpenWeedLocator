@@ -129,7 +129,7 @@ STREAM_FRAME_INTERVAL = 5
 # dropped or late frame is common and used to end the whole job silently; a
 # genuine disconnect still stops the OWL, just loudly and after ~0.5 s.
 MAX_DROPPED_FRAMES = 10
-# AI (docs/HAILO.md §4): never a colour fallback. A Hailo that stops is
+# AI: never a colour fallback. A Hailo that stops is
 # re-opened this many times, this far apart, before the model's CPU build
 # takes over (or, with none, an ai_lost fault under on_error).
 AI_ALGORITHMS = ('gog', 'gog-hybrid')
@@ -432,7 +432,7 @@ class Owl:
         self._pending_algorithm = None
         self._pending_trackbar_updates = {}
         self._pending_model = None
-        # AI on the Hailo or the CPU (docs/HAILO.md §4), read by the dashboard
+        # AI on the Hailo or the CPU, read by the dashboard
         # heartbeat: the model and build running, how it is doing, and a
         # queued "Try the Hailo again"
         self._ai_running = None            # (model_catalog.Model, Build)
@@ -453,6 +453,8 @@ class Owl:
         broker_ip = self.config.get('MQTT', 'broker_ip', fallback='localhost')
         broker_port = self.config.getint('MQTT', 'broker_port', fallback=1883)
         device_id = self.config.get('MQTT', 'device_id', fallback='auto')
+        # Rig broker login, written when the OWL joined the rig (3.30)
+        broker_password = self.config.get('MQTT', 'broker_password', fallback='').strip()
         network_mode = self.config.get('Network', 'mode', fallback=None)
         static_ip = self.config.get('Network', 'static_ip', fallback=None)
         client_id = f"client_{device_id}"
@@ -467,7 +469,8 @@ class Owl:
                     client_id=client_id,
                     device_id=device_id,
                     network_mode=network_mode,
-                    static_ip=static_ip)
+                    static_ip=static_ip,
+                    broker_password=broker_password)
 
                 self.dash.set_owl_instance(self)
 
@@ -780,8 +783,8 @@ class Owl:
             pass
 
         # Spraying at boot. With a dashboard or a switch panel a unit never
-        # sprays at power-up (decided 2026-10-10); a switch held ON at boot
-        # counts as switched on (decided 2026-11-07) and arrives as a switch
+        # sprays at power-up; a switch held ON at boot
+        # counts as switched on and arrives as a switch
         # edge in the first _apply_spray. Only a bare unit follows the config.
         if not self.dash and self.controller_type == 'none' and self.detection_enable.value:
             self._spray_request = spray_mode.SPOT
@@ -1131,7 +1134,7 @@ class Owl:
         def _create_ai_detector(algo):
             """The configured model's best build, then the next in its build
             order (Hailo, then CPU). Raises with every reason when none loads.
-            Never colour detection (docs/HAILO.md §4)."""
+            Never colour detection."""
             model, order, reason = self._ai_build_order()
             if not order:
                 raise RuntimeError(reason)
@@ -1280,7 +1283,7 @@ class Owl:
                 self.dash.state['algorithm_error'] = str(e)
             if algorithm in AI_ALGORITHMS:
                 # Never colour detection in place of AI: exhsv just finds
-                # green, so in a crop it sprays the crop (Guy, 2026-11-20).
+                # green, so in a crop it sprays the crop.
                 # A fault under on_error instead, loud everywhere. The config
                 # keeps its value, so AI comes back once the cause is fixed.
                 _ai_unavailable(e)
@@ -1783,7 +1786,7 @@ class Owl:
                     # and inference, 50 ms remain). When processing took longer
                     # than the travel time the nozzle opens at once and the
                     # shortfall is recorded for the speed warning. Duration is
-                    # never shortened: see PROJECT_NOTES 2026-09-13 (2).
+                    # never shortened.
                     actuation_time = time.monotonic()
                     lag_s = actuation_time - capture_time
                     delay_used = max(0.0, self.delay - lag_s)
@@ -2498,7 +2501,7 @@ class Owl:
         self._show_fault_led()
         self._apply_spray(publish=self._can_publish_here())
 
-    # ---- AI on the Hailo or CPU (docs/HAILO.md §4) --------------------------
+    # ---- AI on the Hailo or CPU --------------------------
 
     def _ai_caps(self):
         """The 'ai' capability block (computed once by the dashboard, or here
@@ -2552,7 +2555,7 @@ class Owl:
         """ms per AI frame and frames per second (smoothed) for the screens.
         A Hailo model that can't keep up with the camera for AI_SLOW_AFTER_S
         is 'slow' (a warning, never a fault): segmentation on the Hailo
-        decodes masks on the CPU (docs/HAILO_PLAN.md §2)."""
+        decodes masks on the CPU."""
         now = time.monotonic()
         ms = (now - started) * 1000.0
         self._ai_inference_ms = ms if self._ai_inference_ms is None else 0.9 * self._ai_inference_ms + 0.1 * ms

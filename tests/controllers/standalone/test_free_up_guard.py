@@ -44,7 +44,6 @@ class TestTransferCovers:
 class TestDownloadsDeleteGuard:
     def _client(self, standalone_test_client, tmp_path, data_transfer):
         client, dashboard, _ = standalone_test_client
-        dashboard.token_reader = lambda: None   # legacy headerless delete allowed
         run = tmp_path / '20260611' / 'session_083015'
         run.mkdir(parents=True)
         (run / 'img_0001.jpg').write_bytes(b'\xff\xd8')

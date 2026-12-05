@@ -1,0 +1,21 @@
+# The public key(s) OWL releases are signed with.
+#
+# tools/ce_hardening_setup.sh copies this file to /etc/owl-release/allowed_signers
+# (root-owned, outside the repository, so a software update cannot change it).
+# owl_update.sh then checks every release tag against it before installing
+# (tools/verify_release.sh). A factory unit refuses a release that is not
+# signed with one of these keys; a self-built unit checks and only warns.
+#
+# One key per line, in ssh-keygen "allowed signers" form:
+#
+#   release@noktura.tech namespaces="git" ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAC...
+#
+# Only the public key goes here. To make the line from a key pair:
+#
+#   echo "release@noktura.tech namespaces=\"git\" $(cat release_key.pub)"
+#
+# Building from a fork? Put your own key here, or replace
+# /etc/owl-release/allowed_signers on the unit by hand.
+#
+# Keys go below this line. With none here, no unit can check a release.
+release@noktura.tech namespaces="git" ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDDJ18oOtrtGh6RR/FRI037zxtMK8EFO/4uAFQOmwkiEn8lnDmi1kF+kIac13sIXRTEDinCpOqJx7UbmpnSLCyuCIFIJdotYZt90WqP0cioxv67wb1y0zHseUxcJEcOMZafl4+K3TuftivQcOQLJzukVZfpwVZsnvZ3ixdPKvZEZxOkGmdZc2uDc0vwE/zjchAabGUGgKbt8uF0k42u9cQpEQ0CeKvFwZX8URyOad7mF/dCk39V/N7tpwca9MRH6YOykoctG388S4M5hwFM9lL9YYSQPL/xqjP/QZIOSvNeIwdu9u3bbQWhNJ/5V11VEc+VbShlXXmYLFGFpc69peucAgTbe6KaTrtgkAkbJnK1lH6A8WiwAXv5oNwZ/i8L/j7wiA0Ycfqk0Weqmq82iJL8WjmMTOoNMe3xQyjxfm4VAHL4cVY0IzZyRKPCfpNzeu4WY1axMcrN5rL3Nk2fo1Dq/5yitLkGCYjBhg/cYe+LMzSxjDtSINbRMYCIu+RPk5wYuh4jlwfcWGJCm2TCJosb73Lq8KHOvaxnOHB02snqyuZVpZLpQGlgs4trVNSWvQhaGqO9fzBrmQ+cEU5Y7ro7YyHuUGQM9tRVG2nd9dphf+3OBPFHJ3cbdWZo2Nfo+zVpA8Nu83aNJUXy8hvh9Uqr2UWFjPC11L7loJ5EfPkQsQ== release@noktura.tech

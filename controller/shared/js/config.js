@@ -26,6 +26,7 @@ const CONFIG_FIELD_DEFS = {
         'enable': { type: 'boolean', help: 'Enable MQTT communication' },
         'broker_ip': { type: 'text', help: 'MQTT broker IP address' },
         'broker_port': { type: 'number', min: 1, max: 65535, help: 'MQTT broker port' },
+        'require_login': { type: 'boolean', help: 'In-cab controller only: every OWL logs in to the rig with the login it got when it joined' },
         'device_id': { type: 'text', help: 'Device identifier' }
     },
     'Camera': {

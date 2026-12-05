@@ -233,3 +233,8 @@ benchmarks/results/*.png
 # Factory provisioning tools (bench laptop and programming jig only).
 # Not part of the public repository. tools/owl_factory.py is the tracked entry point.
 /tools/factory/
+
+# Made by a running unit in its repo folder: never part of a commit
+/.update_journal.json
+/.os_update_skip
+/logs/security/

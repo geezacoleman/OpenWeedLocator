@@ -1,5 +1,5 @@
 """
-What is in models/, as models rather than files (docs/HAILO.md §3).
+What is in models/, as models rather than files.
 
 A model is every file and folder that shares a base name:
 

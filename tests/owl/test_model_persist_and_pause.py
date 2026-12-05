@@ -1,4 +1,4 @@
-"""Field round 2026-10-15 on a real Owl.
+"""Model choice and pause, on a real Owl.
 
 - Each OWL on a rig booted on a different AI model: set_model only swapped
   live, the config said model_path = models (first entry of an unsorted

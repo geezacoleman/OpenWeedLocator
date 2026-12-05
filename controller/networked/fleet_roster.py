@@ -279,6 +279,20 @@ class FleetRoster:
             except FleetPersistenceError:
                 pass  # heartbeat bookkeeping only; already logged
 
+    def saw_login(self, device_id):
+        """The OWL connected with its broker login (it says so in its state).
+        Kept so that, on a rig that asks for a login, the screen can tell an
+        OWL that needs one from an OWL that is switched off."""
+        with self._lock:
+            record = self._devices.get(device_id)
+            if record is None or record.get('login_seen'):
+                return
+            record['login_seen'] = True
+            try:
+                self._save()
+            except FleetPersistenceError:
+                pass  # bookkeeping only; already logged
+
     def rename(self, device_id, name):
         if not name or not NAME_RE.match(name):
             raise FleetRosterError('Invalid name (letters, numbers and '

@@ -75,12 +75,11 @@ class TestCloudProvisionRoute:
         assert resp.get_json()['detail'] == 'bad device_id'
 
     def test_unit_without_a_token_fails_closed(self, mgr, tmp_path):
-        # O-10 (cross-repo review 2026-09-17): other routes keep the legacy
-        # allow, but re-pointing the cloud bridge must not be open to anyone
+        # Other routes keep the legacy allow, but re-pointing the cloud bridge must not be open to anyone
         # on the network. setup.sh now gives every standalone unit a token.
         runner = ok_runner()
-        client = build_client(mgr, tmp_path, token=None, runner=runner)
-        resp = client.post('/api/settings/cloud/provision', json=GOOD)
+        client = build_client(mgr, tmp_path, token=False, runner=runner)
+        resp = client.post('/api/settings/cloud/provision', json=GOOD, headers=HEADERS)
         assert resp.status_code == 403
         assert resp.get_json()['error'] == 'device_token_missing'
         runner.assert_not_called()

@@ -1,6 +1,6 @@
 """Standalone model routes answer a refusal at once, with the OWL's own
-reason, instead of publishing a command the OWL then only logs (owl-app
-review 2026-11-21). Set up Hailo is refused before the 20-minute update when
+reason, instead of publishing a command the OWL then only logs. Set up Hailo is
+refused before the 20-minute update when
 the root helper isn't installed."""
 
 import time
@@ -46,7 +46,7 @@ def test_a_run_on_that_works_is_sent(client_with_models):
 
 
 def test_request_id_reaches_the_owl_and_comes_back_on_a_refusal(client_with_models):
-    # The app matches state['model_action'] on it (owl-app review 2026-11-21)
+    # The app matches state['model_action'] on it
     client, sent = client_with_models
     client.post('/api/ai/set_run_on', json={'model': 'other', 'run_on': 'cpu', 'request_id': 'a1'})
     assert sent == [('set_run_on', {'model': 'other', 'run_on': 'cpu', 'request_id': 'a1'})]

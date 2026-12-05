@@ -206,7 +206,8 @@ class TestFleetUpdateRoutes:
         resp = client.post('/api/update', json={})
 
         assert resp.status_code == 200
-        mock_ctrl.start_fleet_update.assert_called_once_with('all', 'main', False)
+        # 3.30: no ref named = the newest release tag
+        mock_ctrl.start_fleet_update.assert_called_once_with('all', 'latest', False)
 
     def test_post_update_bad_device_ids_type(self, networked_test_client):
         client, mock_ctrl = networked_test_client

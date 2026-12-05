@@ -18,14 +18,14 @@ fi
 # Factory provisioning: `bash owl_setup.sh --factory` is the ONE command that
 # prepares a production OWL (CM5 on the production carrier) for a customer.
 # It runs the full install non-interactively: GoG skipped, controller type
-# none, standalone dashboard with the fixed setup hotspot (OWL-XXXX from the
-# Pi serial, PSK owl-setup), the carrier's nRF9151 GNSS (serial-port access,
+# none, standalone dashboard with the setup hotspot (OWL-XXXX from the
+# Pi serial, its own random password), the carrier's nRF9151 GNSS (serial-port access,
 # ModemManager off, [GPS] written after the dashboard step), and arms
 # phone-app first-boot setup at the end. The customer's phone app makes all
 # network and cloud decisions later.
 #
-# It replaces --ship and --ship-gps (v3.19.0, cross-repo review 2026-09-17:
-# two ship commands had drifted apart in the docs). There are no aliases.
+# It replaces --ship and --ship-gps (v3.19.0: two ship commands had drifted
+# apart in the docs). There are no aliases.
 #
 # The unit must already carry its hardware identity (sudo bash
 # owl_identity.sh --otp) and be registered with Noktura from the bench laptop
@@ -39,7 +39,7 @@ fi
 # a maker install without it leaves whatever the OS (or Imager) set.
 FACTORY_MODE=0
 FACTORY_YES=0
-# Hailo AI accelerator (tools/hailo_setup.sh, docs/HAILO.md): set up by itself
+# Hailo AI accelerator (tools/hailo_setup.sh): set up by itself
 # when a Hailo card is on PCIe (a CM5 carrier, or a Pi 5 HAT with an EEPROM:
 # both enumerate before any config.txt change). --hailo forces it (a Pi 5 M.2
 # HAT without an EEPROM only shows up once PCIe is switched on), --no-hailo
@@ -120,13 +120,13 @@ fi
 
 # --factory is for units leaving the factory, not for your own build: it deletes
 # every WiFi profile except the OWL hotspot, SSH keys and shell history, sets
-# the shared setup password and locks detection until phone-app setup finishes.
+# a random setup hotspot password and locks detection until phone-app setup finishes.
 # A maker running it by mistake locks themselves out, so it asks for a typed
 # confirmation. Factory automation passes --yes.
 if [[ "$FACTORY_MODE" == "1" && "$FACTORY_YES" != "1" && -z "${OWL_SETUP_DETACHED:-}" ]]; then
     echo -e "${ORANGE}[WARN] Factory mode prepares a unit for a customer. It will:${NC}"
     echo -e "${ORANGE}       - delete every WiFi profile except the OWL hotspot, plus SSH keys and shell history${NC}"
-    echo -e "${ORANGE}       - set the shared setup hotspot password (owl-setup)${NC}"
+    echo -e "${ORANGE}       - put the hotspot on a random setup password that is not shown here${NC}"
     echo -e "${ORANGE}       - keep detection off until setup is finished in the phone app${NC}"
     echo -e "${ORANGE}       - set the Wi-Fi country to ${WIFI_COUNTRY:-world (none given; add --country CC)}${NC}"
     echo -e "${ORANGE}       Building your own OWL? Stop here and run: bash owl_setup.sh${NC}"
@@ -285,12 +285,30 @@ reload_bashrc() {
     fi
 }
 
+# Exact versions from the reference unit (tools/make_lock.sh), given to pip as
+# constraints: requirements.txt says what is needed, the lock says which
+# version. A lock with no versions in it yet installs as before. A locked
+# install that fails is repeated without the lock, so the lock is never the
+# reason an install fails.
+pip_install_locked() {
+  local lock="$1"
+  shift
+  if grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*==' "$lock" 2>/dev/null; then
+    echo -e "${GREEN}[INFO] Using the exact versions in $(basename "$lock")${NC}"
+    if pip install -c "$lock" "$@"; then
+      return 0
+    fi
+    echo -e "${ORANGE}[WARN] Install with the locked versions failed. Installing without the lock: versions may differ from the release.${NC}"
+  fi
+  pip install "$@"
+}
+
 install_dashboard_dependencies() {
   echo -e "${GREEN}[INFO] Installing dashboard Python dependencies...${NC}"
   source $HOME/.virtualenvs/owl/bin/activate
   # Dashboard deps live in requirements.txt (single source of truth, also used
   # by owl_update.sh) — do not pip-install individual packages here.
-  pip install -r "$HOME/owl/requirements.txt"
+  pip_install_locked "$HOME/owl/requirements.lock" -r "$HOME/owl/requirements.txt"
   check_status "Installing dashboard Python dependencies" "DASHBOARD_DEPS"
 
   echo -e "${GREEN}[INFO] Verifying Python package installations...${NC}"
@@ -878,7 +896,7 @@ fi
 echo -e "${GREEN}[INFO] Installing opencv-contrib-python in the 'owl' virtual environment...${NC}"
 source $HOME/.virtualenvs/owl/bin/activate
 sleep 1s
-pip install opencv-contrib-python
+pip_install_locked "${SCRIPT_DIR}/requirements.lock" opencv-contrib-python
 check_status "Installing opencv-contrib-python" "OPENCV"
 
 # 4) Final runtime check with OpenCV present
@@ -896,7 +914,7 @@ fi
 # Step 8: Install OWL dependencies
 echo -e "${GREEN}[INFO] Installing the OWL Python dependencies...${NC}"
 cd "$SCRIPT_DIR"
-pip install -r requirements.txt
+pip_install_locked requirements.lock -r requirements.txt
 check_status "Installing dependencies from requirements.txt" "OWL_DEPS"
 
 # Step 8b: Optional Green-on-Green (YOLO) support
@@ -914,7 +932,7 @@ fi
 case "$gog_choice" in
   y|Y )
     echo -e "${GREEN}[INFO] Installing Green-on-Green dependencies...${NC}"
-    pip install -r requirements-gog.txt
+    pip_install_locked requirements-gog.lock -r requirements-gog.txt
     check_status "Installing GoG dependencies from requirements-gog.txt" "GOG_DEPS"
     ;;
   n|N )
@@ -1047,7 +1065,7 @@ case "$dashboard_choice" in
         echo -e "${GREEN}[INFO] Ship gate: verifying venv runtime before arming first-boot...${NC}"
         if ! verify_venv_runtime; then
             echo -e "${ORANGE}[WARN] Venv incomplete — retrying requirements install once...${NC}"
-            pip install -r "${SCRIPT_DIR}/requirements.txt"
+            pip_install_locked "${SCRIPT_DIR}/requirements.lock" -r "${SCRIPT_DIR}/requirements.txt"
             if ! verify_venv_runtime; then
                 echo -e "${RED}[ERROR] NOT SHIP-READY: venv still broken after retry.${NC}"
                 echo -e "${RED}        First-boot NOT armed, dev cleanup skipped — unit stays reachable for repair.${NC}"
@@ -1055,13 +1073,13 @@ case "$dashboard_choice" in
             fi
         fi
         SHIP_SSID="OWL-$(factory_ssid_suffix)"
-        echo -e "${GREEN}[INFO] Ship hotspot: ${SHIP_SSID} (PSK: setup default)${NC}"
+        echo -e "${GREEN}[INFO] Ship hotspot: ${SHIP_SSID} (password: this unit's own, kept in /etc/owl-identity/setup_psk)${NC}"
         echo -e "${ORANGE}[WARN] wlan0 switches to hotspot mode now. An SSH session over Wi-Fi"
         echo -e "       will drop here. The install carries on; join ${SHIP_SSID} or check"
         echo -e "       ~/owl_setup.log to follow it.${NC}"
         sudo "${SCRIPT_DIR}/controller/shared/setup.sh" --mode standalone \
-            --owl-id 1 --ssid "${SHIP_SSID}" --password owl-setup \
-            --arm-firstboot --yes
+            --owl-id 1 --ssid "${SHIP_SSID}" \
+            --factory --arm-firstboot --yes
       else
         sudo "${SCRIPT_DIR}/controller/shared/setup.sh"
       fi
@@ -1075,6 +1093,10 @@ case "$dashboard_choice" in
   n|N )
     echo -e "${GREEN}[INFO] Dashboard setup skipped.${NC}"
     STATUS_DASHBOARD="SKIPPED"
+    # The dashboard step runs the root-side security settings; without it
+    # they are applied here. Nothing in it needs the internet or asks anything.
+    sudo OWL_USER="$USER" OWL_REPO_DIR="${SCRIPT_DIR}" bash "${SCRIPT_DIR}/tools/ce_hardening_setup.sh" || \
+      echo -e "${ORANGE}[WARN] Security settings not applied. Retry: sudo bash ${SCRIPT_DIR}/tools/ce_hardening_setup.sh${NC}"
     ;;
   * )
     echo -e "${RED}[ERROR] Invalid input. Dashboard setup skipped.${NC}"

@@ -456,7 +456,7 @@ class TestModelZipCheck:
 
 @pytest.mark.unit
 class TestDeployToAMixedFleet:
-    """Each OWL gets what it can run (docs/HAILO.md §5, D10)."""
+    """Each OWL gets what it can run."""
 
     def library(self, models_dir, monkeypatch):
         from utils import model_catalog

@@ -904,7 +904,7 @@ class TestCollectLiveView:
 
 
 # ---------------------------------------------------------------------------
-# Field round 2026-10-15: crops, pause, upload queue acks, fleet model
+# Crops, pause, upload queue acks, fleet model
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit

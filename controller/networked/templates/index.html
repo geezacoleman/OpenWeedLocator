@@ -428,6 +428,10 @@
 
         <!-- Assistant: AI chat with your own API key -->
         <div class="ou-panel" id="panel-assistant">
+            {% if not agent_enabled %}
+            <div class="ou-panel-head"><h2>Assistant</h2><small>Off</small></div>
+            <p class="ou-hint" id="agentOffNote">{{ agent_note }}</p>
+            {% else %}
             <div class="ou-panel-head"><h2>Assistant</h2><small>Uses your own API key</small></div>
             <div id="adv-agent">
                 <div class="agent-panel">
@@ -468,6 +472,7 @@
                     </div>
                 </div>
             </div>
+            {% endif %}
         </div>
     </section>
     <div data-widget-slot="dashboard_footer" class="widget-slot"></div>
@@ -557,8 +562,10 @@
 <script src="{{ url_for('static', filename='js/modules/_gps_map.js') }}"></script>
 <script src="{{ url_for('static', filename='js/modules/_actuation.js') }}"></script>
 <script src="{{ url_for('static', filename='js/modules/_shell.js') }}"></script>
+{% if agent_enabled %}
 <script src="/shared/js/widgets.js"></script>
 <script src="/shared/js/agent.js"></script>
+{% endif %}
 <script src="{{ url_for('static', filename='js/main.js') }}"></script>
 </body>
 </html>

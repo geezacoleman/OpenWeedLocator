@@ -12,7 +12,8 @@
 #   device.pub        P-256 public key, SPKI PEM (0644)
 #   device.key        private key, DISK tier only (0600 root)
 #   tier              otp | disk
-#   noktura_serial    OWL-YYYY-NNNNNN issued by Noktura at registration (public)
+#   noktura_serial    the serial Noktura holds for the unit (public): OWL-2026-000001,
+#                     or the rating label's OWL-7F3A-A001
 #
 # USAGE (root)
 #   sudo bash owl_identity.sh --otp             CM5: generate the key in OTP slot 1
@@ -105,7 +106,7 @@ otp_pubkey_pem() {
 
 do_otp() {
     need_root --otp
-    command -v "$FW_CRYPTO" >/dev/null 2>&1 || fail "$FW_CRYPTO not found. Install the rpi-fw-crypto package, or build raspberrypi/utils/rpifwcrypto (cmake). See PROJECT_NOTES for the bench record."
+    command -v "$FW_CRYPTO" >/dev/null 2>&1 || fail "$FW_CRYPTO not found. Install the rpi-fw-crypto package, or build raspberrypi/utils/rpifwcrypto (cmake)."
     [[ -e /dev/vcio_crypto || -e /dev/vcio ]] || fail "no firmware crypto device (/dev/vcio_crypto); is this a Raspberry Pi 5 / CM5?"
 
     install -d -m 755 "$IDENTITY_DIR"
@@ -155,7 +156,8 @@ do_disk() {
 do_serial() {
     need_root --serial
     local serial="${1:-}"
-    [[ "$serial" =~ ^OWL-[0-9]{4}-[0-9]{6}$ ]] || fail "serial must look like OWL-2026-000001"
+    [[ "$serial" =~ ^OWL-([0-9]{4}-[0-9]{6}|[0-9A-F]{4}-[A-Z][0-9]{3})$ ]] \
+        || fail "serial must look like OWL-2026-000001 or OWL-7F3A-A001"
     install -d -m 755 "$IDENTITY_DIR"
     printf '%s\n' "$serial" > "$IDENTITY_DIR/noktura_serial"
     chmod 644 "$IDENTITY_DIR/noktura_serial"

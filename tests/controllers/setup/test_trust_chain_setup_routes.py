@@ -52,7 +52,7 @@ def nm():
 def cloud_runner(tmp_path):
     """Fake root helper. On success it writes [Cloud] into CONTROLLER.ini the
     way owl_cloud_provision.sh does: the setup API reports cloud status from
-    that file (O-18), so a fake that skips it would test nothing real."""
+    that file, so a fake that skips it would test nothing real."""
     ini = tmp_path / 'CONTROLLER.ini'
 
     def run(argv, input=None, **kwargs):
@@ -99,7 +99,7 @@ class TestIdentityOnInfo:
         assert body['identity']['tier'] == 'otp'
         assert body['identity']['noktura_serial'] == 'OWL-2026-000001'
         assert body['cloud'] is None
-        assert body['contract_version'] == 5   # HTTPS + setup session (3.19.0)
+        assert body['contract_version'] == 6   # 3.30.0 (5: HTTPS + setup session, 3.19.0)
 
     def test_unit_without_identity_reports_tier_none(self, cloud_client, tmp_path):
         client, _ = cloud_client
@@ -179,8 +179,8 @@ class TestCloudProvisionRoute:
 
 @pytest.mark.unit
 class TestCloudSiteConflict:
-    """O-5 (cross-repo review 2026-09-17): a connected unit is not re-pointed to
-    a different Noktura site unless the app asks to replace it."""
+    """A connected unit is not re-pointed to a different Noktura site unless
+    the app asks to replace it."""
 
     def test_same_site_reprovision_is_allowed(self, cloud_client, cloud_runner):
         client, _ = cloud_client
@@ -204,7 +204,7 @@ class TestCloudSiteConflict:
 @pytest.mark.unit
 class TestCloudStatusSource:
     def test_status_comes_from_controller_ini_not_the_state_file(self, nm, tmp_path, cloud_runner):
-        # O-18: after re-arming, the state file still named a site the unit had left.
+        # After re-arming, the state file still named a site the unit had left.
         fb = make_state(nm, tmp_path, cloud_runner)
         fb.provision_cloud(GOOD)
         (tmp_path / 'CONTROLLER.ini').write_text('[Cloud]\nenable = False\ndevice_id = owl-2026-000001\n')
@@ -220,7 +220,7 @@ class TestCloudStatusSource:
 
 @pytest.mark.unit
 class TestSetupSession:
-    """Contract 5 (O-5): one phone drives setup; changes need X-Setup-Session."""
+    """Contract 5: one phone drives setup; changes need X-Setup-Session."""
 
     @pytest.fixture
     def app_and_clock(self, nm, tmp_path, cloud_runner):

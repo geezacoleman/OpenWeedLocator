@@ -1,4 +1,4 @@
-"""Unit tests for controller/standalone/network_settings.py (R3).
+"""Unit tests for controller/standalone/network_settings.py.
 
 Mirrors tests/test_setup_app_routes.py: the NetworkManager is a MagicMock
 and timers fire only when the test says so, so the full join handoff
@@ -390,3 +390,30 @@ class TestRadioOwner:
         mgr._schedule_hotspot_retry()
         mgr._schedule_hotspot_retry()
         assert len([t for t in CapturingTimer.pending if t.function == mgr._hotspot_retry]) == 1
+
+
+# ---- 3.30: how a join ended goes in the security event log -------------
+
+class TestJoinResultIsLogged:
+    @pytest.fixture
+    def events(self, tmp_path, monkeypatch):
+        from utils import security_log
+        monkeypatch.setenv('OWL_HOME', str(tmp_path / 'owl_home'))
+        security_log._recent.clear()
+        return security_log
+
+    def test_a_join_that_worked(self, mgr, nm, events):
+        mgr.request_join('HomeNet', 'secret123')
+        CapturingTimer.fire_all()
+        entry = events.latest()[-1]
+        assert (entry['event'], entry['outcome'], entry['network']) == ('network_join_result', 'ok', 'HomeNet')
+
+    def test_a_join_that_failed_says_why_and_never_the_password(self, mgr, nm, events):
+        nm.activate_connection.return_value = False
+        nm.last_error = 'auth'
+        mgr.request_join('HomeNet', 'wrongpass99')
+        CapturingTimer.fire_all()
+        entry = events.latest()[-1]
+        assert (entry['event'], entry['outcome']) == ('network_join_result', 'failed')
+        assert entry['reason'] == 'auth' and entry['previous_restored'] is True
+        assert 'wrongpass99' not in ''.join(path.read_text() for path in events.log_files())

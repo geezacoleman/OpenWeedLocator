@@ -964,7 +964,7 @@ class TestConfigParamRoutes:
     def test_float_param_survives_round_trip(self, standalone_test_client):
         """min_detection_area_percent is a small float (e.g. 0.0005); the
         route used int(value), truncating it to 0 live AND persisting "0"
-        (field bug, R1 Phase 2). Both the MQTT command and the persisted
+        (field bug). Both the MQTT command and the persisted
         string must carry the float."""
         client, dashboard, tmp_dir = standalone_test_client
         _stabilize_mqtt(dashboard)

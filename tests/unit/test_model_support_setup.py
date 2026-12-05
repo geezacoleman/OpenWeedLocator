@@ -1,4 +1,4 @@
-"""tools/model_support_setup.sh (owl-app review 2026-11-21): the one-time
+"""tools/model_support_setup.sh: the one-time
 root step a unit that reached 3.29 by update needs for model uploads (nginx
 1 MB default) and Set up Hailo (the root helper an update can't install).
 Plus the checks that make the OWL say so at once."""

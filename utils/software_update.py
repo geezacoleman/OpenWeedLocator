@@ -30,9 +30,13 @@ UPDATE_REF_PATTERN = r'^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$'
 # (tools/update_guard.py -> owl_update.sh --recover) rolls it back.
 TERMINAL_STATUSES = ('idle', 'complete', 'rolled_back', 'error', 'interrupted')
 # In the order owl_update.sh writes them
-PHASES = ('starting', 'preflight', 'fetching', 'stashing', 'checking_out',
+PHASES = ('starting', 'preflight', 'fetching', 'verifying', 'stashing', 'checking_out',
           'restoring_config', 'installing_deps', 'import_check', 'restarting',
           'health_check')
+
+# What an update installs when no ref is named: owl_update.sh resolves it to
+# the newest vX.Y.Z tag. A branch stays one explicit `ref` away.
+DEFAULT_REF = 'latest'
 
 UNIT_NAME = 'owl-update'
 RUNTIME_MAX_S = 1800
@@ -106,7 +110,7 @@ def update_argv(ref, request_id, script=None, status_file=None, user=None,
         '--status-file', str(status_file or status_path()),
     ]
     if with_hailo:
-        # Set up Hailo (docs/HAILO.md §2): AI plus the Hailo runtime, then a reboot
+        # Set up Hailo: AI plus the Hailo runtime, then a reboot
         argv.append('--with-hailo')
     elif with_ai:
         argv.append('--with-ai')
@@ -123,6 +127,9 @@ def normalise_status(data):
         'from': str(data.get('from', '')),
         'to': str(data.get('to', '')),
         'error': str(data.get('error', '')),
+        # For other software to go by (release_not_signed, release_older,
+        # release_check_failed); empty when the error is free text
+        'code': str(data.get('code', '') or ''),
         'rollback_failed': bool(data.get('rollback_failed', False)),
         'started_at': int(data.get('started_at', 0) or 0),
         'updated_at': int(data.get('updated_at', 0) or 0),
@@ -249,3 +256,135 @@ def launch(argv, popen=None):
     if isinstance(code, int) and code != 0:
         raise RuntimeError(f'systemd-run exited with code {code}')
     return proc
+
+
+# ---------------------------------------------------------------------------
+# Debian security updates on a factory unit (3.30)
+#
+# /usr/local/sbin/owl-os-updates (root, installed by tools/ce_hardening_setup.sh
+# --factory) downloads them while the unit is online and installs them at the
+# next start, beside a normal start. It leaves the count in OS_UPDATES_STATE.
+# "Not next time" in the app is a file in the OWL folder that the helper reads
+# and removes. It works once: the start after a postponed one installs.
+# A self-built OWL has none of this and os_updates_status() says so.
+# ---------------------------------------------------------------------------
+OS_UPDATES_STATE = '/var/lib/owl/os-updates.json'
+OS_UPDATES_SKIP_NAME = '.os_update_skip'
+
+
+class CannotPostpone(Exception):
+    """Nothing is waiting, or the one postponement has been used."""
+
+
+def os_updates_skip_path(root=None):
+    return Path(root or repo_root()) / OS_UPDATES_SKIP_NAME
+
+
+def os_updates_status(state_path=None, skip_path=None):
+    """{'available', 'pending', 'can_postpone', 'skip_next'}. Never raises: a
+    missing or broken state file is a unit with nothing to say."""
+    try:
+        with open(state_path or OS_UPDATES_STATE, encoding='utf-8') as f:
+            state = json.load(f)
+        pending = max(0, int(state.get('pending', 0)))
+        can_postpone = bool(state.get('can_postpone', True))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {'available': False, 'pending': 0, 'can_postpone': False, 'skip_next': False}
+    skip_next = os.path.exists(skip_path or os_updates_skip_path())
+    return {'available': True, 'pending': pending,
+            'can_postpone': pending > 0 and can_postpone and not skip_next,
+            'skip_next': skip_next}
+
+
+def postpone_os_updates(state_path=None, skip_path=None):
+    """Skip the install at the next start, once. Raises CannotPostpone when
+    nothing is waiting or it was postponed already."""
+    skip_path = skip_path or os_updates_skip_path()
+    current = os_updates_status(state_path, skip_path)
+    if current['skip_next']:
+        return current
+    if not current['can_postpone']:
+        raise CannotPostpone()
+    with open(skip_path, 'w', encoding='utf-8') as f:
+        f.write('skip the next start-up install once\n')
+    return os_updates_status(state_path, skip_path)
+
+
+# ---------------------------------------------------------------------------
+# What an update would install (3.30): the target's version and its release
+# notes, read from the fetched ref before the owner confirms. Nothing is
+# checked out. RELEASE_NOTES.md is the public, farmer-facing file: one short
+# entry per release, each with a "Security and privacy" part the app shows
+# first.
+# ---------------------------------------------------------------------------
+RELEASE_NOTES_NAME = 'RELEASE_NOTES.md'
+SECURITY_HEADING = 'security and privacy'
+RELEASE_TAG_RE = re.compile(r'^v\d+\.\d+\.\d+$')
+GIT_TIMEOUT_S = 20
+FETCH_TIMEOUT_S = 45
+
+
+def _git(root, args, runner=None, timeout=GIT_TIMEOUT_S):
+    """stdout of a git command in the repository, or None when it failed."""
+    runner = runner or subprocess.run
+    try:
+        result = runner(['git', '-C', str(root or repo_root())] + list(args),
+                        capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def version_in(text):
+    """'3.31.0' from the text of a version.py, or None."""
+    parts = [re.search(rf'^\s*{name}: int = (\d+)', text or '', re.MULTILINE)
+             for name in ('major', 'minor', 'patch')]
+    return '.'.join(part.group(1) for part in parts) if all(parts) else None
+
+
+def release_notes(text, version):
+    """The entry for one version from RELEASE_NOTES.md, split so the app can
+    show the security part first: {'notes': ..., 'security': ...}. Empty
+    strings when the file has no entry for it."""
+    entry, inside = [], False
+    for line in (text or '').replace('\r\n', '\n').split('\n'):
+        if line.startswith('## '):
+            if inside:
+                break
+            inside = line[3:].strip().lstrip('v') == version
+            continue
+        if inside:
+            entry.append(line)
+    notes, security, in_security = [], [], False
+    for line in entry:
+        if line.startswith('### '):
+            in_security = line[4:].strip().lower() == SECURITY_HEADING
+            if in_security:
+                continue
+        (security if in_security else notes).append(line)
+    return {'notes': '\n'.join(notes).strip(), 'security': '\n'.join(security).strip()}
+
+
+def update_target(ref=DEFAULT_REF, root=None, runner=None, fetch=True):
+    """What `ref` would install: {'ref', 'version', 'notes', 'security'}, or
+    None when the ref cannot be found. 'latest' resolves as in owl_update.sh:
+    the newest vX.Y.Z tag. fetch=True asks origin first (needs internet; a
+    failed fetch falls back to what the unit already has)."""
+    if not valid_ref(ref):
+        return None
+    if fetch:
+        _git(root, ['fetch', '--quiet', '--prune', '--tags', 'origin'], runner, FETCH_TIMEOUT_S)
+    if ref == DEFAULT_REF:
+        tags = (_git(root, ['tag', '-l', 'v[0-9]*', '--sort=-v:refname'], runner) or '').split()
+        ref = next((tag for tag in tags if RELEASE_TAG_RE.match(tag)), None)
+        if not ref:
+            return None
+    for revision in (f'refs/tags/{ref}', f'refs/remotes/origin/{ref}'):
+        version_text = _git(root, ['show', f'{revision}:version.py'], runner)
+        if version_text is not None:
+            break
+    else:
+        return None
+    version = version_in(version_text)
+    notes = release_notes(_git(root, ['show', f'{revision}:{RELEASE_NOTES_NAME}'], runner), version)
+    return {'ref': ref, 'version': version, 'notes': notes['notes'], 'security': notes['security']}

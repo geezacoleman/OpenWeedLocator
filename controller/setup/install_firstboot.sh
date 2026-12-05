@@ -55,7 +55,9 @@ GPS_UART_OVERLAY="uart3-pi5"
 GPS_UART_DEV="/dev/ttyAMA3"
 GPS_POWER_GPIO=26
 BOOT_CONFIG="/boot/firmware/config.txt"
-SETUP_PSK="owl-setup"
+# This unit's own setup hotspot password (3.30): random, root-only, on the
+# claim card. Never one that two units share. See ensure_setup_password.
+SETUP_PSK_FILE="/etc/owl-identity/setup_psk"
 AVAHI_FILE="/etc/avahi/services/owl-setup.service"
 UNIT_DEST="/etc/systemd/system/owl-firstboot.service"
 FALLBACK_UNIT_DEST="/etc/systemd/system/owl-firstboot-fallback.service"
@@ -304,8 +306,8 @@ serial_ssid() {
 }
 
 install_cloud_helper() {
-    # Root-owned cloud provisioning helper + sudoers entry. Security (cross-repo
-    # review 2026-09-17, O-1): sudoers may only ever reach root-owned files. The
+    # Root-owned cloud provisioning helper + sudoers entry. Security:
+    # sudoers may only ever reach root-owned files. The
     # helper used to exec the REPO's owl_cloud_provision.sh, which the owl user
     # owns, so editing that file gave root. It now runs a copy installed here,
     # root:root 0755 in ${CLOUD_LIB_DIR}. Updates to the repo script reach the
@@ -316,7 +318,7 @@ install_cloud_helper() {
     # line) so the secret never appears in argv or the journal, validates every
     # field with the shapes owl_cloud_provision.sh accepts, and passes
     # OWL_USER / OWL_REPO_DIR so credentials and CONTROLLER.ini ownership belong
-    # to the install user even when the caller is the root setup service (O-16).
+    # to the install user even when the caller is the root setup service.
     install -d -m 755 -o root -g root "${CLOUD_LIB_DIR}" || return 1
     install -m 755 -o root -g root "${OWL_DIR}/owl_cloud_provision.sh" "${CLOUD_SCRIPT_COPY}" || return 1
 
@@ -341,7 +343,7 @@ portal=\$(field portal_url); storage=\$(field storage_host)
 [[ -z "\$portal" || "\$portal" =~ ^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._/-]*)?\$ ]] || { echo "bad portal_url" >&2; exit 2; }
 [[ -z "\$storage" || "\$storage" =~ ^[a-z0-9.-]{3,253}\$ ]] || { echo "bad storage_host" >&2; exit 2; }
 tmp=\$(mktemp /run/owl-cloud-pw.XXXXXX)
-# No exec below: the trap must run so the password file never outlives this call (O-7).
+# No exec below: the trap must run so the password file never outlives this call.
 trap 'rm -f "\$tmp"' EXIT
 chmod 600 "\$tmp"
 printf '%s' "\$password" > "\$tmp"
@@ -367,6 +369,78 @@ EOF
     install -m 440 -o root -g root "${sudoers_tmp}" "${CLOUD_SUDOERS_FILE}" || { rm -f "${sudoers_tmp}"; return 1; }
     rm -f "${sudoers_tmp}"
     echo -e "${TICK} root-owned cloud helper (${CLOUD_HELPER} -> ${CLOUD_SCRIPT_COPY}) + sudoers entry"
+}
+
+ensure_setup_password() {
+    # Sets SETUP_PSK to this unit's setup hotspot password, making one when
+    # the unit has none (SETUP_PSK_NEW=1). The file is root-only and is what
+    # re-arming and erase put back on the hotspot, so no code path ever needs
+    # a password that is the same on two units. The factory tool may write
+    # the file before this runs; then it is used exactly as it is.
+    #
+    # Made here: three groups of four from an alphabet with no look-alike
+    # characters (no i, l, o, 0, 1), about 59 bits.
+    SETUP_PSK=""
+    SETUP_PSK_NEW=0
+    if [[ -s "$SETUP_PSK_FILE" ]]; then
+        SETUP_PSK=$(head -n 1 "$SETUP_PSK_FILE" | tr -d '\r\n')
+        if [[ ${#SETUP_PSK} -ge 8 && ${#SETUP_PSK} -le 63 ]]; then
+            return 0
+        fi
+        echo -e "${CROSS} ${SETUP_PSK_FILE} does not hold a Wi-Fi password (8 to 63 characters)."
+        echo -e "        Delete it to have a new one made, then run this again."
+        SETUP_PSK=""
+        return 1
+    fi
+    local chars
+    chars=$(LC_ALL=C tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 12)
+    if [[ ${#chars} -ne 12 ]]; then
+        echo -e "${CROSS} Could not make a setup password."
+        return 1
+    fi
+    local dir
+    dir=$(dirname "$SETUP_PSK_FILE")
+    if [[ ! -d "$dir" ]]; then
+        install -d -m 755 -o root -g root "$dir" || return 1
+    fi
+    # Written under a 077 umask and moved into place: never readable by
+    # anyone but root, never half-written
+    if ! (umask 077 && printf '%s\n' "${chars:0:4}-${chars:4:4}-${chars:8:4}" > "${SETUP_PSK_FILE}.new") \
+            || ! mv -f "${SETUP_PSK_FILE}.new" "$SETUP_PSK_FILE"; then
+        rm -f "${SETUP_PSK_FILE}.new"
+        echo -e "${CROSS} Could not write ${SETUP_PSK_FILE}."
+        return 1
+    fi
+    chown root:root "$SETUP_PSK_FILE" 2>/dev/null || true
+    chmod 600 "$SETUP_PSK_FILE"
+    SETUP_PSK="${chars:0:4}-${chars:4:4}-${chars:8:4}"
+    SETUP_PSK_NEW=1
+}
+
+show_setup_card() {
+    # What a claim card carries, for a self-built OWL: the hotspot name, the
+    # setup password and the Wi-Fi QR code the OWL app scans, in the terminal
+    # and as a picture to print. Never on a unit sold by Noktura: its
+    # password is on the card in the box and is not shown anywhere.
+    local hotspot="$1" ssid payload png
+    [[ "${OWL_FACTORY:-0}" != "1" && ! -f /etc/owl-release/factory ]] || return 0
+    ssid=$(nmcli -g 802-11-wireless.ssid con show "$hotspot" 2>/dev/null | head -n 1)
+    ssid="${ssid:-$hotspot}"
+    payload="WIFI:T:WPA;S:$(printf '%s' "$ssid" | sed 's/[\\;,:"]/\\&/g');P:$(printf '%s' "$SETUP_PSK" | sed 's/[\\;,:"]/\\&/g');;"
+    echo -e "${ORANGE}       Setup hotspot:  ${ssid}"
+    echo -e "       Setup password: ${SETUP_PSK}${NC}"
+    if ! command -v qrencode >/dev/null 2>&1; then
+        echo -e "       No QR code: sudo apt install qrencode"
+        return 0
+    fi
+    qrencode -t ANSIUTF8 -m 2 "$payload"
+    png="/home/${CURRENT_USER}/owl-setup-card.png"
+    if (umask 077 && qrencode -o "$png" -s 8 -m 4 "$payload") 2>/dev/null; then
+        chown "${CURRENT_USER}:" "$png" 2>/dev/null || true
+        echo -e "       QR code saved: ${png}"
+    fi
+    echo -e "       Scan it in the OWL app, or type the password."
+    echo -e "       Show it again: sudo bash $(readlink -f "$0") --setup-password"
 }
 
 arm() {
@@ -397,14 +471,19 @@ arm() {
         exit 1
     fi
 
-    # 3. Reset the hotspot password to the fixed setup password — BEFORE the
-    # flag is touched, so an aborted arm never leaves a unit that boots into
-    # setup mode with a password the phone app can't match.
+    # 3. Put the hotspot on this unit's own setup password, BEFORE the flag
+    # is touched, so an aborted arm never leaves a unit that boots into setup
+    # mode with a password nobody has.
+    if ! ensure_setup_password; then
+        echo -e "${CROSS} No setup password for this unit. Nothing was armed."
+        exit 1
+    fi
     if ! nmcli con modify "$HOTSPOT" wifi-sec.psk "${SETUP_PSK}"; then
         echo -e "${CROSS} Could not reset the hotspot password. Nothing was armed."
         exit 1
     fi
-    echo -e "${TICK} Hotspot '${HOTSPOT}' password reset to setup default"
+    echo -e "${TICK} Hotspot '${HOTSPOT}' is on this unit's own setup password"
+    show_setup_card "$HOTSPOT"
 
     # 3b. Colliding install-default SSID (OWL-1, OWL-2, ...): rename to the
     # serial-derived name before shipping. Two units broadcasting the same
@@ -507,8 +586,9 @@ EOF
     # 7. Dashboard re-arm path. Security: sudoers must never point at a
     # user-writable file (the repo belongs to ${CURRENT_USER}), so install
     # a self-contained root-owned helper and allow only that. Touching the
-    # flag is a complete re-arm — the service's startup() re-applies the
-    # setup password, avahi advert, and firewall rule itself.
+    # flag is a complete re-arm — the service's startup() puts the hotspot
+    # back on this unit's own setup password (${SETUP_PSK_FILE}) and
+    # re-applies the avahi advert and firewall rule itself.
     cat > "${REARM_HELPER}" <<EOF
 #!/bin/sh
 # Created by install_firstboot.sh — re-arms OWL first-boot setup mode.
@@ -586,5 +666,14 @@ case "$MODE" in
     # controller/shared/setup.sh entry (every standalone unit): the phone app
     # can connect a self-installed OWL to Noktura from device settings.
     --cloud-helper) install_cloud_helper; exit $? ;;
-    *) echo -e "${CROSS} Unknown option '$MODE' (use --arm, --disarm, --camera-config, --gps-config or --cloud-helper)"; exit 1 ;;
+    # controller/shared/setup.sh --factory entry: make sure the unit has its
+    # own setup password before the hotspot is created. On a self-built OWL,
+    # run by a person, it also shows the setup card again.
+    --setup-password)
+        ensure_setup_password || exit $?
+        if [[ -t 1 ]]; then
+            show_setup_card "$(find_hotspot_connection || true)"
+        fi
+        exit 0 ;;
+    *) echo -e "${CROSS} Unknown option '$MODE' (use --arm, --disarm, --camera-config, --gps-config, --cloud-helper or --setup-password)"; exit 1 ;;
 esac

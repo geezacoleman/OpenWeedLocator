@@ -456,7 +456,7 @@ class TestSaveFoldsSliderValues:
         )
 
     def test_networked_save_works_without_editor_loaded(self):
-        """Field bug 2026-07-10 (round 2): deviceConfig is only populated when
+        """Field bug 2026-07-10: deviceConfig is only populated when
         the Advanced editor loads, so saving straight from the sliders silently
         skipped the library file — no new profile in the list — and the OWLs
         diverted the null-filename save to their autosave working file

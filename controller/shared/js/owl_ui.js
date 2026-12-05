@@ -190,7 +190,7 @@
         return 'gob';
     }
 
-    // ---------- AI capability (utils/ai_capability.py, docs/HAILO.md) ----------
+    // ---------- AI capability (utils/ai_capability.py) ----------
     // The Hailo-8 and Hailo-8L run AI. A Hailo-10H (AI HAT+ 2) needs another
     // runtime: shown as found but not supported; AI then runs on the CPU.
     const CHIP_NAMES = { hailo8: 'Hailo-8', hailo8l: 'Hailo-8L', hailo10h: 'Hailo-10H' };
@@ -599,6 +599,11 @@
         let body = {};
         try { body = await res.clone().json(); } catch (e) { /* not JSON */ }
         if (!/token/i.test(String(body.error || ''))) return res;
+        // No token on the OWL to earn: a password prompt could not help
+        if (body.error === 'device_token_missing') {
+            toast(body.detail || 'This OWL has no device token. Restart it and try again.', 'error');
+            return res;
+        }
         const password = await promptSheet({
             title: 'Hotspot password', password: true, ok: 'Continue', label: 'Hotspot password',
             body: 'This OWL is protected. Type its Wi-Fi hotspot password once to continue.',
@@ -610,7 +615,7 @@
         });
         const td = await tr.json().catch(() => ({}));
         if (!tr.ok || !td.device_token) {
-            toast(td.error || 'Wrong hotspot password', 'error');
+            toast(td.detail || td.error || 'Wrong hotspot password', 'error');
             return res;
         }
         safeStore(TOKEN_KEY, td.device_token);

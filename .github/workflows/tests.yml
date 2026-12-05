@@ -46,3 +46,26 @@ jobs:
         # sandboxed; its tests skip); a test that only passes with one of
         # those on your machine is a broken test.
         run: pytest tests/ -n auto -q --durations=25
+
+  lock-audit:
+    # Known vulnerabilities in the exact package versions units install
+    # (requirements.lock, requirements-gog.lock), looked up in a public
+    # database by pip-audit. A finding fails this job, and so the run, unless
+    # it is listed with a reason in tools/pip_audit_allow.txt. A lock with no
+    # versions in it yet has nothing to check: the job still runs and says so
+    # in its log. Do not add continue-on-error or a condition to make it green.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install pip-audit
+        run: pip install pip-audit
+
+      - name: Check the lock files for known vulnerabilities
+        run: python tools/lock_audit.py

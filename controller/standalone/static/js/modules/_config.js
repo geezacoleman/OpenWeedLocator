@@ -146,7 +146,7 @@ async function resetToDefault() {
 async function resetNetworkSetup() {
     if (!await showConfigConfirmModal('Reset network setup',
             'The OWL will re-enter first-boot setup mode on its next reboot. ' +
-            'Its hotspot password resets to the setup default. Continue?')) return;
+            'Its hotspot password goes back to the setup password this OWL came with. Continue?')) return;
     try {
         const response = await fetch('/api/network/reset-setup', { method: 'POST' });
         const data = await response.json();

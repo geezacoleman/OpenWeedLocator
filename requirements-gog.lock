@@ -1,0 +1,11 @@
+# Exact versions for requirements-gog.txt, taken from the reference unit.
+# Written by: bash tools/make_lock.sh --ai. Do not edit by hand.
+#
+# pip reads this as a constraints file: owl_setup.sh and owl_update.sh pass it
+# with -c, so requirements-gog.txt still says what is needed and this file says
+# which version. CI checks every line for known vulnerabilities
+# (tools/lock_audit.py). Packages from apt (picamera2, the system NumPy, the
+# Hailo runtime) are not listed: they are in the Debian package list.
+#
+# No versions yet. Until this file is filled, installs and updates use
+# requirements-gog.txt alone, as before 3.30.

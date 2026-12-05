@@ -40,7 +40,7 @@
 # COPY in /usr/local/lib/owl/ through /usr/local/sbin/owl-cloud-provision
 # (controller/setup/install_firstboot.sh --cloud-helper). The helper sets
 # OWL_REPO_DIR and OWL_USER because the copy does not live in the repo and the
-# caller may be the root setup service (cross-repo review 2026-09-17, O-1/O-16).
+# caller may be the root setup service.
 # =============================================================================
 set -euo pipefail
 
@@ -238,7 +238,7 @@ EOF
 )
     # Inbound cloud commands land on owl/cloud/<id>/commands, where each OWL's
     # mqtt_manager.py applies the cloud allowlist. They must never reach
-    # owl/<id>/commands, the controller's unrestricted command topic (O-4).
+    # owl/<id>/commands, the controller's unrestricted command topic.
     echo -e "${GREEN}[INFO] Networked mode — bridging the fleet's owl/<id>/ topics to site/${DEVICE_ID}/owl/<id>/ on the cloud broker.${NC}"
 else
     # Standalone OWL: flat local topics; on the cloud side the unit appears

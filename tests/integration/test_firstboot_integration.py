@@ -29,7 +29,11 @@ from werkzeug.serving import make_server
 
 from controller.setup import firstboot_state as fbs
 from controller.setup.setup_app import create_app
-from controller.setup.firstboot_state import FirstBootState, SETUP_HOTSPOT_PSK
+from controller.setup.firstboot_state import FirstBootState
+
+# The unit's own setup hotspot password: tests/conftest.py points
+# firstboot_state.SETUP_PASSWORD_FILE at a file holding this
+UNIT_SETUP_PASSWORD = 'abcd-efgh-2345'
 from utils.network_manager import NetworkManager
 
 import sys as _sys
@@ -115,9 +119,9 @@ class TestStartupAndScan:
         env.fb.startup()
         # Scan happened (AP had to come down for it) and the cache is served
         assert [n['ssid'] for n in env.fb.scan_cache] == ['FarmWiFi', 'Shed']
-        # Hotspot back up with the fixed setup PSK
+        # Hotspot back up on the unit's own setup password
         assert env.fake.hotspot_active()
-        assert env.fake.profiles[HOTSPOT]['psk'] == SETUP_HOTSPOT_PSK
+        assert env.fake.profiles[HOTSPOT]['psk'] == UNIT_SETUP_PASSWORD
         response = env.http.get(f'{env.base}/wifi/scan', timeout=5)
         assert response.json()['networks'][0]['ssid'] == 'FarmWiFi'
 
@@ -132,7 +136,7 @@ class TestStartupAndScan:
         env.fake.profiles[HOTSPOT]['active'] = False
         env.nm._hotspot_name = None
         wait_until(env.fake.hotspot_active)
-        assert env.fake.profiles[HOTSPOT]['psk'] == SETUP_HOTSPOT_PSK
+        assert env.fake.profiles[HOTSPOT]['psk'] == UNIT_SETUP_PASSWORD
 
     def test_reboot_onto_client_network_resumes(self, env):
         env.fake.profiles[HOTSPOT]['active'] = False
@@ -311,7 +315,7 @@ class TestFinish:
         assert response.status_code == 200
         # The re-key is deferred so this response could reach the phone
         # before the AP restarted — at this instant the old PSK still holds
-        assert env.fake.profiles[HOTSPOT]['psk'] == SETUP_HOTSPOT_PSK
+        assert env.fake.profiles[HOTSPOT]['psk'] == UNIT_SETUP_PASSWORD
         wait_until(lambda: env.fake.profiles[HOTSPOT]['psk'] == 'paddock99')
         wait_until(lambda: not env.flag.exists())
         wait_until(lambda: env.exits)
@@ -333,4 +337,4 @@ class TestFinish:
         env.flag.touch()
         env.fb.startup()
         assert env.fake.hotspot_active()
-        assert env.fake.profiles[HOTSPOT]['psk'] == SETUP_HOTSPOT_PSK
+        assert env.fake.profiles[HOTSPOT]['psk'] == UNIT_SETUP_PASSWORD

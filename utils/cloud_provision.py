@@ -16,7 +16,7 @@ re-validates every field and runs a ROOT-OWNED copy of owl_cloud_provision.sh
 from /usr/local/lib/owl/ (never the repo file, which the owl user can edit).
 
 A unit already connected to a DIFFERENT Noktura site is not re-pointed unless
-the caller passes "replace": true (cross-repo review 2026-09-17, O-5). The
+the caller passes "replace": true. The
 same site may be re-provisioned freely: that is how a rotated password or a
 retry after an app timeout lands.
 
@@ -121,7 +121,7 @@ def validate_payload(data):
     portal = str(data.get('portal_url') or '').strip()
     storage_host = str(data.get('storage_host') or '').strip().lower()
     raw_port = data.get('broker_port', 8883)
-    # bool is an int subclass: `true` must not become port 1 (O-14).
+    # bool is an int subclass: `true` must not become port 1.
     if isinstance(raw_port, bool):
         raise ValueError('broker_port must be a number')
     try:
@@ -155,7 +155,7 @@ def read_cloud_config(controller_ini):
     """The cloud link as CONTROLLER.ini [Cloud] describes it right now:
     {'enabled', 'device_id', 'portal_url', 'storage_host'}. Read per request by
     the setup API and the dashboard, so a unit provisioned while they run is
-    reported correctly (cross-repo review 2026-09-17, O-18)."""
+    reported correctly."""
     config = configparser.ConfigParser()
     try:
         config.read(str(controller_ini))
@@ -182,8 +182,8 @@ def clock_synced(runner=subprocess.run):
     The Pi has no battery-backed clock. Until NTP sets the time, TLS to the
     cloud broker fails and mosquitto keeps retrying. Where NTP is blocked the
     bridge never connects, so this is reported next to the cloud status
-    instead of being papered over (D3, decided 2026-09-17: no fake clock, no
-    boot ordering that would delay the local broker).
+    instead of being papered over (no fake clock, no boot ordering that would
+    delay the local broker).
     """
     try:
         result = runner(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'],

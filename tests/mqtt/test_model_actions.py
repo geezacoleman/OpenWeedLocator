@@ -1,7 +1,7 @@
 """set_run_on / delete_model on the OWL: refused before anything changes when
 the model can't run that way or AI loads it, and the outcome is always in
-state['model_action'] (owl-app review 2026-11-21: refusals were only logged,
-so the app could only time out)."""
+state['model_action'] (refusals were only logged, so the app could only
+time out)."""
 
 from pathlib import Path
 
@@ -73,7 +73,7 @@ def test_a_model_that_is_not_there(mqtt_publisher, models):
 
 @pytest.mark.parametrize('chip, name', [('hailo8l', 'Hailo-8L'), ('hailo8', 'Hailo-8')])
 def test_refusals_name_the_chip_the_way_people_write_it(chip, name):
-    # owl-app copy review 2026-11-21 asked; the raw code must never show
+    # The raw chip code must never show
     model = model_catalog.Model('weeds', [model_catalog.Build(Path('weeds.pt'), 'pt', 'cpu')], {})
     reason = model_catalog.run_on_refusal(model, 'hailo', chip)
     assert name in reason and chip not in reason

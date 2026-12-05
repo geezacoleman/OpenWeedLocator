@@ -1,4 +1,4 @@
-"""Path confinement on the standalone dashboard (security review 2026-10-18).
+"""Path confinement on the standalone dashboard.
 
 Every route that takes a file or config name from a request must stay inside
 its own directory. Before this, '/media/../home/owl/owl/config/CONTROLLER.ini'

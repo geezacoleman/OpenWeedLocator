@@ -21,7 +21,11 @@ GOOD = {'broker_host': 'mqtt.noktura.tech', 'broker_port': 8883,
         'password': 'y' * 32, 'portal_url': 'https://app.noktura.tech'}
 
 
-def dashboard(tmp_path, psk='owl-setup', runner=None):
+# The setup password every unit shared before 3.30
+OLD_SHARED = 'owl-setup'
+
+
+def dashboard(tmp_path, psk=OLD_SHARED, runner=None):
     ini = tmp_path / 'CONTROLLER.ini'
     ini.write_text(f'[Network]\nmode = standalone\n[Security]\ndevice_token = {TOKEN}\n')
     manager = MagicMock()
@@ -43,9 +47,11 @@ def dashboard(tmp_path, psk='owl-setup', runner=None):
 @pytest.mark.unit
 class TestTokenRecoveryWhileArmed:
     def test_armed_unit_refuses_the_printed_psk(self, tmp_path):
-        client, flag = dashboard(tmp_path)
+        # 3.30: the card password is the unit's own, and it still proves
+        # nothing until setup has been finished with it
+        client, flag = dashboard(tmp_path, psk='abcd-efgh-2345')
         flag.touch()
-        resp = client.post('/api/settings/token', json={'hotspot_password': 'owl-setup'})
+        resp = client.post('/api/settings/token', json={'hotspot_password': 'abcd-efgh-2345'})
         assert resp.status_code == 409
         assert resp.get_json()['error'] == 'setup_in_progress'
         assert TOKEN not in resp.get_data(as_text=True)
@@ -59,12 +65,22 @@ class TestTokenRecoveryWhileArmed:
         assert resp.status_code == 200
         assert resp.get_json()['device_token'] == TOKEN
 
-    def test_finished_unit_on_the_printed_psk_still_refuses(self, tmp_path):
-        # wifi/controller-mode finishes keep 'owl-setup' (v3.26.1)
+    def test_a_unit_still_on_the_old_shared_password_refuses(self, tmp_path):
+        # Finished in Wi-Fi or controller mode before 3.30: the fallback
+        # hotspot still has the password every unit shared
         client, _ = dashboard(tmp_path)
-        resp = client.post('/api/settings/token', json={'hotspot_password': 'owl-setup'})
+        resp = client.post('/api/settings/token', json={'hotspot_password': OLD_SHARED})
         assert resp.status_code == 409
+        assert resp.get_json()['error'] == 'setup_password'
         assert TOKEN not in resp.get_data(as_text=True)
+
+    def test_a_finished_unit_on_its_own_card_password_recovers(self, tmp_path):
+        # 3.30, finished by joining farm Wi-Fi: the fallback hotspot keeps the
+        # unit's own setup password, and knowing it earns the token
+        client, _ = dashboard(tmp_path, psk='abcd-efgh-2345')
+        resp = client.post('/api/settings/token', json={'hotspot_password': 'abcd-efgh-2345'})
+        assert resp.status_code == 200
+        assert resp.get_json()['device_token'] == TOKEN
 
 
 @pytest.mark.unit

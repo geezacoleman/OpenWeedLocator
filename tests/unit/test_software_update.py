@@ -82,7 +82,7 @@ class TestStatusFile:
         status = swu.read_status(path, now=13, boot_id='')
         assert status == {
             'request_id': '7', 'status': 'fetching', 'ref': '', 'from': '',
-            'to': '', 'error': '', 'rollback_failed': True, 'started_at': 0,
+            'to': '', 'error': '', 'code': '', 'rollback_failed': True, 'started_at': 0,
             'updated_at': 12, 'boot_id': '',
         }
 
@@ -211,3 +211,58 @@ echo "STASHED=$STASHED SHA=$STASH_SHA"
                                   'sleep 1; touch config/GENERAL_CONFIG.ini')
         assert run.returncode == 0, run.stdout + run.stderr
         assert 'STASHED=0 SHA=\n' in run.stdout
+
+
+# ---------------------------------------------------------------------------
+# 3.30: Debian security updates that install at the next start
+# ---------------------------------------------------------------------------
+
+class TestOsUpdates:
+    @pytest.fixture
+    def files(self, tmp_path):
+        return tmp_path / 'os-updates.json', tmp_path / '.os_update_skip'
+
+    def test_a_self_built_owl_has_nothing_to_say(self, files):
+        state, skip = files
+        assert swu.os_updates_status(state, skip) == {
+            'available': False, 'pending': 0, 'can_postpone': False, 'skip_next': False}
+
+    @pytest.mark.parametrize('text', ['', 'not json', '[]', '{"pending": "many"}', '{"pending": null}'])
+    def test_a_broken_state_file_is_nothing_to_say(self, files, text):
+        state, skip = files
+        state.write_text(text)
+        assert swu.os_updates_status(state, skip)['pending'] == 0
+
+    def test_updates_waiting_can_be_postponed(self, files):
+        state, skip = files
+        state.write_text('{"pending": 3, "can_postpone": true, "updated_at": 1}')
+        assert swu.os_updates_status(state, skip) == {
+            'available': True, 'pending': 3, 'can_postpone': True, 'skip_next': False}
+        after = swu.postpone_os_updates(state, skip)
+        assert skip.is_file()
+        assert after == {'available': True, 'pending': 3, 'can_postpone': False, 'skip_next': True}
+
+    def test_asking_twice_is_the_same_as_asking_once(self, files):
+        state, skip = files
+        state.write_text('{"pending": 3, "can_postpone": true}')
+        swu.postpone_os_updates(state, skip)
+        assert swu.postpone_os_updates(state, skip)['skip_next'] is True
+
+    def test_it_can_be_postponed_once_only(self, files):
+        """The user can postpone once. The root helper says
+        when that has been used (can_postpone false)."""
+        state, skip = files
+        state.write_text('{"pending": 3, "can_postpone": false}')
+        with pytest.raises(swu.CannotPostpone):
+            swu.postpone_os_updates(state, skip)
+        assert not skip.exists()
+
+    def test_nothing_waiting_is_nothing_to_postpone(self, files):
+        state, skip = files
+        state.write_text('{"pending": 0, "can_postpone": true}')
+        with pytest.raises(swu.CannotPostpone):
+            swu.postpone_os_updates(state, skip)
+        assert not skip.exists()
+
+    def test_the_skip_file_sits_beside_the_update_status_file(self):
+        assert swu.os_updates_skip_path().parent == swu.status_path().parent

@@ -48,7 +48,7 @@ def test_system_stats_relays_them_unchanged(standalone_test_client, owl_state):
 
 
 def test_the_heartbeat_adds_status_storage_and_models(tmp_path, monkeypatch):
-    """docs/HAILO.md §5: the ai block every reader gets after a heartbeat.
+    """The ai block every reader gets after a heartbeat.
     All of it optional for readers; status is always there."""
     from utils import mqtt_manager
     from utils.mqtt_manager import OWLMQTTPublisher

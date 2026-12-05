@@ -1,4 +1,4 @@
-"""White-balance control translation in utils/video_manager.py (R3).
+"""White-balance control translation in utils/video_manager.py.
 
 Windows-runnable: libcamera is monkeypatched with a stub, so
 build_awb_controls and the PiCamera2Stream live-update merge are tested

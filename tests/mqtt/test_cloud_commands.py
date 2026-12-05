@@ -9,8 +9,7 @@ The command payloads below are the shapes the Noktura worker actually builds
 (Noktura apps/worker/src/mqtt/command-publisher.ts and transfer-orchestrator.ts,
 read 2026-09-17). The v3.18.0 tests used shapes nothing sends (`part_urls`,
 `uploads[]`), so the host check passed its tests while never checking a real
-upload (cross-repo review 2026-09-17: O-2, O-3, O-6, O-8, O-9; see
-Noktura/docs/owl/OWL_CLAIM_MVP_REVIEW-2026-09-17.md).
+upload.
 """
 
 import json
@@ -71,8 +70,8 @@ class TestCloudCommandTopic:
 @pytest.mark.unit
 class TestCloudCommandAllowlist:
     def test_allowlist_is_exactly_what_the_noktura_portal_sends(self):
-        # O-2 (decided 2026-09-17): every command the worker's enrich() builds.
-        # + the Hailo round (docs/HAILO.md §5, Noktura HAILO_SPEC §1.1):
+        # Every command the worker's enrich() builds.
+        # + the Hailo commands:
         # set_run_on, delete_model, retry_hailo, bare model names only
         assert CLOUD_ALLOWED_ACTIONS == {
             'list_data_sessions', 'transfer_session', 'delete_session', 'upload_previews',
@@ -123,7 +122,7 @@ class TestCloudCommandAllowlist:
     @pytest.mark.parametrize('ref', ['main', 'display-bug', 'v3', '3.18.0', 'v3.18', 'v3.18.0-rc1',
                                      'v3.18.0/../x', '', None, 319, 'v1.2.3\n', 'v1.2.3 ', ' v1.2.3'])
     def test_cloud_updates_are_release_tags_only(self, ref):
-        # 'v1.2.3\n' passed the old re.match('^...$') check (O-6).
+        # 'v1.2.3\n' passed the old re.match('^...$') check.
         assert cloud_command_rejection({'action': 'update_software', 'ref': ref}) is not None
 
     def test_local_dashboard_updates_keep_branch_refs(self):
@@ -208,7 +207,7 @@ class TestTlsVerificationRule:
     @pytest.mark.parametrize('url', [
         'https://fsn1.your-objectstorage.com/b/k', 'https://github.com/x.zip',
         'https://app.noktura.tech/models/m.pt', 'https://8.8.8.8/x',
-        # O-8: dotless names the resolver maps to public addresses
+        # Dotless names the resolver maps to public addresses
         'https://16843009/x', 'https://0x01010101/x', 'https://owl-controller/x',
     ])
     def test_public_or_ambiguous_hosts_are_verified(self, url):

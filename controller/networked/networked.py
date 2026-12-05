@@ -53,6 +53,7 @@ from utils.mqtt_manager import CloudFeed, cloud_state_out_topic
 from utils.ai_capability import algorithm_refusal
 from utils import model_catalog, software_update
 from utils import support_bundle
+from utils import unit_policy
 try:
     from version import VERSION as _OWL_VERSION, APP_CONTRACT_VERSION
     CONTROLLER_VERSION = str(_OWL_VERSION)
@@ -70,6 +71,19 @@ from controller.networked.fleet_roster import (FleetRosterError,
 # 'owl-controller' device Noktura expects). The cloud bridge forwards
 # owl/<id>/status and cloud_out/<id>/state (the slim cloud state).
 CONTROLLER_DEVICE_ID = 'owl-controller'
+
+# Rig broker login (3.30). With [MQTT] require_login = True the broker refuses
+# a client that does not log in. Each OWL gets a login (its device id and a
+# random password) when it is reserved; the controller logs in as
+# BROKER_LOGIN_NAME with [MQTT] broker_password. The switch is
+# tools/ce_hardening_setup.sh --controller, run as root after the key is
+# changed: it sets the broker and restarts it. The controller only reads what
+# the broker does (BROKER_CONF) and makes and removes logins through the
+# helper that script installs.
+BROKER_LOGIN_HELPER = '/usr/local/sbin/owl-broker-login'
+BROKER_LOGIN_NAME = 'controller'
+BROKER_CONF = '/etc/mosquitto/conf.d/owl_controller.conf'
+LOGIN_NOT_APPLIED = 'Rig login setting not applied. Run: sudo bash ~/owl/tools/ce_hardening_setup.sh --controller'
 CONTROLLER_STATUS_TOPIC = f'owl/{CONTROLLER_DEVICE_ID}/status'
 # Cloud-only (the bridge forwards cloud_out/ to Noktura); nothing local reads it.
 CONTROLLER_STATE_TOPIC = cloud_state_out_topic(True, CONTROLLER_DEVICE_ID)
@@ -180,6 +194,12 @@ def reported_spray(state):
 class CentralController:
     """Central controller for managing multiple OWLs via MQTT"""
 
+    # Rig broker login (3.30): off unless CONTROLLER.ini turns it on
+    broker_password = ''
+    require_login = False
+    login_wanted = False
+    login_error = None
+
     def __init__(self, config_file=None):
         if config_file is None:
             config_file = home_dir('config', 'CONTROLLER.ini')
@@ -196,6 +216,14 @@ class CentralController:
         self.broker_host = self.config.get('MQTT', 'broker_ip', fallback='localhost')
         self.broker_port = self.config.getint('MQTT', 'broker_port', fallback=1883)
         self.client_id = self.config.get('MQTT', 'client_id', fallback='owl_central_controller')
+        # Rig broker login: the controller's own password, and whether the
+        # settings file asks for OWLs to log in. require_login is what the
+        # broker does, read in setup_mqtt.
+        self.broker_password = self.config.get('MQTT', 'broker_password', fallback='').strip()
+        self.login_wanted = (self.config.get('MQTT', 'require_login', fallback='').strip().lower()
+                             in ('true', 'yes', 'on', '1'))
+        self.require_login = self.login_wanted
+        self.login_error = None
 
         # State management
         self.owls_state = {}
@@ -378,6 +406,46 @@ class CentralController:
 
         return config
 
+    def broker_login(self, action, *lines):
+        """Run the root helper: add / remove / on / off. Names and passwords
+        go on its standard input, one per line. True when it worked."""
+        if not os.path.exists(BROKER_LOGIN_HELPER):
+            return False
+        try:
+            done = subprocess.run(['sudo', '-n', BROKER_LOGIN_HELPER, action],
+                                  input=''.join(line + '\n' for line in lines),
+                                  capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as e:
+            logger.error(f"Broker login helper failed ({action}): {e}")
+            return False
+        if done.returncode != 0:
+            logger.error(f"Broker login helper refused '{action}': "
+                         f"{done.stderr.strip() or done.returncode}")
+        return done.returncode == 0
+
+    def read_login_requirement(self):
+        """What the broker does is what OWLs meet, so that is what the
+        controller goes by. When the settings file asks for something else
+        the screen says so: a rig that is quietly open, or quietly closed,
+        while its settings say otherwise would be worse."""
+        try:
+            with open(BROKER_CONF, encoding='utf-8') as conf:
+                active = any(line.strip() == 'allow_anonymous false' for line in conf)
+        except OSError:
+            active = False
+        self.require_login = active
+        self.login_error = LOGIN_NOT_APPLIED if active != self.login_wanted else None
+        if self.login_error:
+            logger.error(LOGIN_NOT_APPLIED)
+        logger.info("Rig broker: %s", 'every OWL must log in' if active else 'open to the rig network')
+
+    def issue_broker_login(self, device_id):
+        """A new broker login for an OWL joining the rig. Returns the
+        password, shown once in the reserve answer and never stored here, or
+        None when this controller cannot make one."""
+        password = secrets.token_hex(16)
+        return password if self.broker_login('add', device_id, password) else None
+
     def setup_mqtt(self):
         """Initialize and start MQTT client.
 
@@ -401,6 +469,10 @@ class CentralController:
 
         # Enable paho's built-in auto-reconnect after initial connection is lost
         self.mqtt_client.reconnect_delay_set(min_delay=1, max_delay=60)
+
+        self.read_login_requirement()
+        if self.broker_password:
+            self.mqtt_client.username_pw_set(BROKER_LOGIN_NAME, self.broker_password)
 
         if not self._try_mqtt_connect():
             # Start background reconnect instead of giving up
@@ -600,6 +672,8 @@ class CentralController:
                         logger.info(f"Fleet: {device_id} auto-confirmed via heartbeat")
                     else:
                         roster.touch(device_id)
+                    if payload.get('broker_login'):
+                        roster.saw_login(device_id)
             except Exception as e:
                 logger.error(f"Fleet roster update failed: {e}")
 
@@ -1080,6 +1154,10 @@ class CentralController:
                 'status': 'registered',
                 'last_seen': record.get('last_confirmed'),
                 'connected': False,
+                # On a rig that asks for a login: registered, never seen
+                # with one, and not connected now
+                'needs_login': bool(self.require_login and not record.get('login_seen')
+                                    and record['device_id'] not in live),
             }
             live_state = live.get(record['device_id'])
             if live_state:
@@ -1159,6 +1237,9 @@ class CentralController:
         config_dict = {}
         for section in config.sections():
             config_dict[section] = dict(config[section])
+        # This route is open to the rig network. A unit's login to the rig's
+        # broker (3.30, [MQTT] broker_password) never leaves the unit.
+        config_dict.get('MQTT', {}).pop('broker_password', None)
 
         return {
             'config': config_dict,
@@ -1724,28 +1805,40 @@ def _build_support_bundle(app_report):
 app.register_blueprint(support_bundle.create_support_blueprint(
     build=_build_support_bundle, logger=logger))
 
-# Widget system (optional — does not block startup)
+# The AI assistant and the widgets it makes are off unless the owner switched
+# them on in CONTROLLER.ini ([Agent] enable = True), and never on a factory
+# unit (utils/unit_policy.py). Off means not built: the routes answer 404 and
+# the page loads none of the assistant's script.
 widget_manager = None
-try:
-    from agent.widget_manager import WidgetManager
-    widget_manager = WidgetManager(str(home_dir('agent', 'widgets')))
-except Exception as e:
-    logger.warning(f"Widget system unavailable: {e}")
-
-# Agent engine (optional — does not block startup)
 agent_engine = None
-try:
-    from agent import ToolRegistry, AgentEngine
-    _registry = ToolRegistry(developer_mode=False)
-    _registry.discover()
-    _sessions_dir = str(home_dir('agent', 'sessions'))
-    agent_engine = AgentEngine(
-        tool_registry=_registry,
-        context={'mqtt_client': controller, 'config': controller.config, 'widget_manager': widget_manager},
-        sessions_dir=_sessions_dir,
-    )
-except Exception as e:
-    logger.warning(f"Agent engine unavailable: {e}")
+
+
+def start_agent():
+    """Build the widget system and the agent engine. A failure here never
+    blocks the controller."""
+    global widget_manager, agent_engine
+    try:
+        from agent.widget_manager import WidgetManager
+        widget_manager = WidgetManager(str(home_dir('agent', 'widgets')))
+    except Exception as e:
+        logger.warning(f"Widget system unavailable: {e}")
+
+    try:
+        from agent import ToolRegistry, AgentEngine
+        registry = ToolRegistry(developer_mode=False)
+        registry.discover()
+        agent_engine = AgentEngine(
+            tool_registry=registry,
+            context={'mqtt_client': controller, 'config': controller.config, 'widget_manager': widget_manager},
+            sessions_dir=str(home_dir('agent', 'sessions')),
+        )
+    except Exception as e:
+        logger.warning(f"Agent engine unavailable: {e}")
+
+
+agent_on = unit_policy.agent_enabled(controller.config)
+if agent_on:
+    start_agent()
 
 # ---------------------------------------------------------------------------
 # Access control — localhost (kiosk) gets everything, everyone else gets /demo
@@ -1800,6 +1893,18 @@ def demo_access_guard():
     return Response('Restricted. Visit /demo', status=403, content_type='text/plain')
 
 
+@app.before_request
+def agent_switch():
+    """The assistant's routes do not exist where it is off."""
+    if not agent_on and unit_policy.is_agent_route(request.path):
+        return jsonify({'success': False, 'error': 'not_found'}), 404
+
+
+def _index_page():
+    return render_template('index.html', ui_mode=controller.ui_mode, agent_enabled=agent_on,
+                           agent_note=unit_policy.agent_off_note())
+
+
 @app.route('/shared/<path:filename>')
 def shared_static(filename):
     return send_from_directory(SHARED_DIR, filename)
@@ -1811,12 +1916,12 @@ def index():
     # ([WebDashboard] ui). Both stay reachable: /full and /collect.
     if controller.ui_mode == 'collect':
         return render_template('collect.html')
-    return render_template('index.html', ui_mode=controller.ui_mode)
+    return _index_page()
 
 
 @app.route('/full')
 def index_full():
-    return render_template('index.html', ui_mode=controller.ui_mode)
+    return _index_page()
 
 
 @app.route('/collect')
@@ -2295,6 +2400,9 @@ def api_owls():
                         'friendly_name': record['name'],
                         'assigned_ip': record['assigned_ip'],
                         'last_seen': record.get('last_confirmed') or 0,
+                        # The screen says "needs a login", not just "offline"
+                        'needs_login': bool(controller.require_login
+                                            and not record.get('login_seen')),
                     }
         except Exception as e:
             logger.error(f"Fleet overlay failed: {e}")
@@ -2306,6 +2414,8 @@ def api_owls():
         "cloud_connected": controller.cloud_connected,
         "cloud_device_id": controller.cloud_device_id,
         "cloud_portal_url": controller.cloud_portal_url,
+        # Set when [MQTT] require_login = True could not be applied
+        "login_error": controller.login_error,
         "owls": owls,
     })
 
@@ -2350,6 +2460,9 @@ def api_fleet():
             'gateway': controller.fleet_roster.gateway,
             'broker_port': network_cfg.getint('MQTT', 'broker_port', fallback=1883),
             'mqtt_connected': controller.mqtt_connected,
+            # True: an OWL joining this rig must be given the broker_password
+            # from /api/fleet/reserve, or the broker will refuse it
+            'login_required': bool(controller.require_login),
         },
         'devices': devices,
         'reservations': reservations,
@@ -2370,8 +2483,21 @@ def api_fleet_reserve():
     except FleetRosterError as e:
         return jsonify({'success': False, 'error': str(e)}), 409
     roster = controller.fleet_roster
+    # Its broker login (3.30). The app passes broker_password on to the OWL
+    # in /setup/api/controller/join. A controller without the helper makes
+    # none; that only matters on a rig that asks for one.
+    broker_password = controller.issue_broker_login(record['device_id'])
+    if broker_password is None and controller.require_login:
+        try:
+            roster.remove(record['device_id'])
+        except FleetRosterError:
+            pass
+        return jsonify({'success': False, 'error_code': 'login_not_made',
+                        'error': 'No login made. On the controller run: '
+                                 'sudo bash ~/owl/tools/ce_hardening_setup.sh --controller'}), 503
     return jsonify({
         'success': True,
+        'broker_password': broker_password,
         'device_id': record['device_id'],
         'number': record['number'],
         'assigned_ip': record['assigned_ip'],
@@ -2434,6 +2560,8 @@ def api_fleet_remove(device_id):
         return jsonify({'success': False, 'error': str(e)}), 500
     except FleetRosterError as e:
         return jsonify({'success': False, 'error': str(e)}), 404
+    # Its broker login goes with it (nothing to do on a controller without one)
+    controller.broker_login('remove', device_id)
     return jsonify({'success': True})
 
 
@@ -2487,7 +2615,7 @@ def start_fleet_update():
     """Rolling software update across the fleet.
 
     Body: {"device_ids": ["owl-1", ...] | "all",
-           "ref": "main",
+           "ref": optional, default "latest" (the newest release tag),
            "include_controller": false}
     Devices update sequentially; the first failure aborts the rest.
     Watch progress on GET /api/update/status.
@@ -2495,7 +2623,7 @@ def start_fleet_update():
     try:
         data = request.get_json(force=True, silent=True) or {}
         device_ids = data.get('device_ids', 'all')
-        ref = data.get('ref', 'main')
+        ref = data.get('ref') or software_update.DEFAULT_REF
         include_controller = bool(data.get('include_controller', False))
         if device_ids != 'all' and not isinstance(device_ids, list):
             return jsonify({'success': False, 'error': 'device_ids must be "all" or a list'}), 400
@@ -2526,25 +2654,13 @@ def install_ai():
     """Install AI on OWLs: a fleet update that also installs
     requirements-gog.txt (owl_update.sh --with-ai). Same path as the
     standalone route. Body: {"device_ids": ["owl-1"] | "all" (default),
-    "ref": optional, default the branch the OWLs report}. Progress on
+    "ref": optional, default "latest" (the newest release tag)}. Progress on
     GET /api/update/status. Kiosk only (not in DEMO_PUBLIC_PREFIXES)."""
     data = request.get_json(silent=True) or {}
     device_ids = data.get('device_ids', 'all')
     if device_ids != 'all' and not isinstance(device_ids, list):
         return jsonify({'success': False, 'error': 'device_ids must be "all" or a list'}), 400
-    ref = data.get('ref')
-    if not ref:
-        with controller.mqtt_lock:
-            branches = {str(st.get('git_branch', '')) for oid, st in controller.owls_state.items()
-                        if st.get('connected', False) and (device_ids == 'all' or oid in device_ids)}
-        branches.discard('')
-        branches.discard('unknown')
-        if len(branches) > 1:
-            return jsonify({'success': False,
-                            'error': 'These OWLs run different branches. Choose one to install from.'}), 400
-        ref = branches.pop() if branches else 'main'
-        if ref in ('HEAD', 'detached'):
-            ref = 'main'
+    ref = data.get('ref') or software_update.DEFAULT_REF
     result = controller.start_fleet_update(device_ids, ref, with_ai=True)
     return jsonify(result), (202 if result.get('success') else 400)
 
@@ -2558,13 +2674,7 @@ def setup_hailo():
     device_ids = data.get('device_ids')
     if not isinstance(device_ids, list) or not device_ids:
         return jsonify({'success': False, 'error': 'device_ids must list the OWLs to set up'}), 400
-    with controller.mqtt_lock:
-        branches = {str(controller.owls_state.get(d, {}).get('git_branch', '')) for d in device_ids}
-    branches -= {'', 'unknown', 'HEAD', 'detached'}
-    if len(branches) > 1:
-        return jsonify({'success': False,
-                        'error': 'These OWLs run different branches. Set them up one at a time.'}), 400
-    ref = data.get('ref') or (branches.pop() if branches else 'main')
+    ref = data.get('ref') or software_update.DEFAULT_REF
     result = controller.start_fleet_update(device_ids, ref, with_hailo=True)
     return jsonify(result), (202 if result.get('success') else 400)
 
@@ -3321,7 +3431,7 @@ def delete_model(name):
     return jsonify({'success': True, 'message': f'Deleted {safe_name}'})
 
 
-# Per-OWL AI routes, same paths as the standalone dashboard (docs/HAILO.md §5)
+# Per-OWL AI routes, same paths as the standalone dashboard
 def _owl_ai_command(action, needs_model=True):
     data = request.get_json(silent=True) or {}
     device_id = data.get('device_id')

@@ -3,7 +3,6 @@
 The mosquitto bridge used to forward the full 2 s dashboard state and 1 Hz GPS
 to Noktura (~20 MB per running hour for a 2-OWL rig). It now forwards only
 cloud_out/... : a whitelisted snapshot sent on change plus a 20 s keepalive.
-See docs/handover/CLOUD_DATA_BUDGET_HANDOVER-2026-10-08.md.
 """
 
 import json

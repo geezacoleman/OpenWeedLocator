@@ -27,6 +27,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from utils import unit_policy
+
 logger = logging.getLogger(__name__)
 
 HOSTNAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}$')
@@ -54,14 +56,21 @@ HOTSPOT_CHANNEL = '6'
 HOTSPOT_PMF_DISABLE = '1'
 HOTSPOT_POWERSAVE_DISABLE = '2'
 
+# A factory unit transmits on 2.4 GHz only (3.30): every client profile is
+# pinned to that band and the scan leaves out networks it could only reach on
+# 5 GHz. A self-built OWL keeps both bands.
+BAND_24GHZ = 'bg'
+ONLY_24GHZ = 'wifi_5ghz_only'
+ONLY_24GHZ_MESSAGE = 'This OWL uses 2.4 GHz Wi-Fi only.'
+
 
 class NetworkManagerError(Exception):
     """Raised when an nmcli command fails or nmcli is unavailable."""
 
     def __init__(self, message, kind='error'):
         super().__init__(message)
-        # 'auth' | 'not_found' | 'timeout' | 'error' — lets the setup API
-        # tell the phone app why a join failed
+        # 'auth' | 'not_found' | 'timeout' | 'wifi_5ghz_only' | 'error' — lets
+        # the setup API tell the phone app why a join failed
         self.kind = kind
 
 
@@ -100,14 +109,25 @@ def _split_terse(line):
     return fields
 
 
+def _on_5ghz(freq):
+    """True for an nmcli FREQ value above the 2.4 GHz band ('5180 MHz')."""
+    try:
+        return int(freq.split()[0]) > 2500
+    except (IndexError, ValueError):
+        return False
+
+
 class NetworkManager:
     """nmcli wrapper for WiFi scan/join and hotspot control."""
 
-    def __init__(self, runner=None, interface='wlan0'):
+    def __init__(self, runner=None, interface='wlan0', only_24ghz=None):
         self.interface = interface
         self._runner = runner
         self._hotspot_name = None  # cached after first lookup
         self.last_error = None  # kind of the most recent activation failure
+        # None = decided by the kind of unit; tests pass True or False
+        self.only_24ghz = unit_policy.is_factory_unit() if only_24ghz is None else only_24ghz
+        self._ssid_of = {}  # profile name -> SSID, for profiles made here
 
     @staticmethod
     def is_supported():
@@ -158,8 +178,13 @@ class NetworkManager:
         NOTE: rescan=True fails while the hotspot is active (the radio
         cannot scan in AP mode) — callers must bring the hotspot down
         first. rescan=False returns NetworkManager's cached results.
+
+        On a 2.4 GHz-only unit the 5 GHz access points are left out before
+        the strongest of each name is picked, so a dual-band network shows
+        the signal the OWL will really get.
         """
-        result = self._run(['-t', '-f', 'SSID,SIGNAL,SECURITY', 'dev', 'wifi', 'list',
+        fields_wanted = 'SSID,SIGNAL,SECURITY,FREQ' if self.only_24ghz else 'SSID,SIGNAL,SECURITY'
+        result = self._run(['-t', '-f', fields_wanted, 'dev', 'wifi', 'list',
                             '--rescan', 'yes' if rescan else 'no'],
                            timeout=60 if rescan else 30)
 
@@ -173,6 +198,8 @@ class NetworkManager:
             ssid, signal, security = fields[0], fields[1], fields[2]
             if not ssid:
                 continue  # hidden networks
+            if self.only_24ghz and len(fields) > 3 and _on_5ghz(fields[3]):
+                continue
             try:
                 signal = int(signal)
             except ValueError:
@@ -305,8 +332,12 @@ class NetworkManager:
         # Replace any stale profile with the same name
         self._run(['con', 'delete', con_name], check=False)
 
-        self._run(['con', 'add', 'type', 'wifi', 'ifname', self.interface,
-                   'con-name', con_name, 'ssid', ssid])
+        add = ['con', 'add', 'type', 'wifi', 'ifname', self.interface,
+               'con-name', con_name, 'ssid', ssid]
+        if self.only_24ghz:
+            add += ['802-11-wireless.band', BAND_24GHZ]
+        self._run(add)
+        self._ssid_of[con_name] = ssid
         if password:
             self._run(['con', 'modify', con_name,
                        'wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', password])
@@ -345,9 +376,47 @@ class NetworkManager:
             logger.info("Connection '%s' activated", name)
             return True
         self.last_error = classify_nmcli_error(result.stderr)
+        if self.only_24ghz and self._only_on_5ghz(self._ssid_of.get(name, name)):
+            self.last_error = ONLY_24GHZ
         logger.warning("Connection '%s' failed to activate (%s): %s",
                        name, self.last_error, (result.stderr or '').strip())
         return False
+
+    def _only_on_5ghz(self, ssid):
+        """True when the network is in range, but on 5 GHz alone: the reason
+        a 2.4 GHz-only unit could not join it. Reads the cached scan."""
+        result = self._run(['-t', '-f', 'SSID,FREQ', 'dev', 'wifi', 'list', '--rescan', 'no'],
+                           check=False)
+        if result.returncode != 0:
+            return False
+        bands = {_on_5ghz(fields[1]) for fields in map(_split_terse, (result.stdout or '').splitlines())
+                 if len(fields) > 1 and fields[0] == ssid}
+        return bands == {True}
+
+    def pin_client_profiles_to_24ghz(self):
+        """Pin every saved client profile to 2.4 GHz (profiles joined before
+        3.30 have no band). Returns the names changed. Modify only: a network
+        in use keeps its link until it next connects. Does nothing on a unit
+        that is not 2.4 GHz-only."""
+        if not self.only_24ghz:
+            return []
+        changed = []
+        for profile in self.wifi_profiles():
+            name = profile['name']
+            shown = self._run(['-t', '-f', '802-11-wireless.mode,802-11-wireless.band',
+                               'con', 'show', name], check=False)
+            if shown.returncode != 0:
+                continue
+            current = dict(line.partition(':')[::2] for line in (shown.stdout or '').splitlines())
+            if current.get('802-11-wireless.mode', '').strip() == 'ap':
+                continue  # the hotspot is 2.4 GHz already (channel 6)
+            if current.get('802-11-wireless.band', '').strip() == BAND_24GHZ:
+                continue
+            self._run(['con', 'modify', name, '802-11-wireless.band', BAND_24GHZ])
+            changed.append(name)
+        if changed:
+            logger.info("Wi-Fi profiles pinned to 2.4 GHz: %s", ', '.join(changed))
+        return changed
 
     def delete_connection(self, name):
         self._run(['con', 'delete', name], check=False)

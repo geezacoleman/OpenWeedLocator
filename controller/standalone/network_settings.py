@@ -47,6 +47,7 @@ import threading
 import time
 from datetime import datetime, timezone, timedelta
 
+from utils import security_log
 from utils.network_manager import (NetworkManagerError, PHONE_INTERNET_CON_NAME,
                                    SWITCH_MARKER)
 
@@ -363,6 +364,7 @@ class NetworkSettingsManager:
                     self.confirmed = False
                 self._allow_hotspot_autoconnect()
                 logger.info("Joined '%s' (%s)", ssid, self.ip)
+                security_log.record('network_join_result', 'ok', 'dashboard', network=ssid)
                 if confirm_now:
                     self._finish_confirm(ssid, previous)
                 else:
@@ -473,6 +475,9 @@ class NetworkSettingsManager:
             self.state = 'failed'
             self.error = error
             self.warning = None if restored else 'previous_unavailable'
+        # The request was logged when it was made; this is how it ended
+        security_log.record('network_join_result', 'failed', 'dashboard', network=ssid,
+                            reason=error, previous_restored=restored)
         if restored:
             logger.warning("Join to '%s' failed (%s); previous connection "
                            "restored", ssid, error)

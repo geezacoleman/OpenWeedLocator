@@ -241,7 +241,7 @@ class TestHeadlessStatusIndicator:
 
     def test_drive_full_clears_when_space_freed(self, tmp_path):
         """Deleting sessions below 90% must unlatch DRIVE_FULL so recording
-        can resume without a restart (R2 eMMC recovery path)."""
+        can resume without a restart (eMMC recovery path)."""
         from utils.output_manager import HeadlessStatusIndicator
         indicator = HeadlessStatusIndicator(save_directory=str(tmp_path))
         indicator._update_storage_indicator(0.91)
@@ -252,7 +252,7 @@ class TestHeadlessStatusIndicator:
 
 
 # ---------------------------------------------------------------------------
-# LED capability probe (R1 journal quiet)
+# LED capability probe (keeps the journal quiet)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit
@@ -322,7 +322,7 @@ class TestLEDCapabilityProbe:
 
 
 # ---------------------------------------------------------------------------
-# Error flash lifecycle: bounded loop + clear_error() (R1 journal quiet)
+# Error flash lifecycle: bounded loop + clear_error()
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit
@@ -417,7 +417,7 @@ class TestAdvancedIndicatorErrorRecovery:
 
 
 # ---------------------------------------------------------------------------
-# Storage watchdog thread survives disk_usage failures (R1; R2 prerequisite)
+# Storage watchdog thread survives disk_usage failures
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit

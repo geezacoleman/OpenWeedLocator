@@ -1,7 +1,7 @@
 # OWL first-boot setup
 
 Appliance-style first boot: a factory-fresh (or factory-reset) OWL broadcasts
-its `OWL-XXXX` hotspot with a fixed setup password, and the OWL phone app
+its `OWL-XXXX` hotspot with its own setup password, and the OWL phone app
 (private `owl-app` repo) walks the user from unboxing to a working unit.
 
 This directory is **not** the standalone controller — it is a small,
@@ -10,9 +10,7 @@ the first-boot flag is present.
 
 > **v3.19.0 (2026-09-17):** the ship command is `bash owl_setup.sh --factory`,
 > the setup API is served over HTTPS with a setup session, and the phone app can
-> claim the unit in Noktura and connect it to the cloud during setup. These
-> changes come from the cross-repo review of 2026-09-17 (Noktura session, decisions
-> by Guy); finding IDs such as `O-1` refer to `Noktura/docs/owl/OWL_CLAIM_MVP_REVIEW-2026-09-17.md`.
+> claim the unit in Noktura and connect it to the cloud during setup.
 > See "Scripts and lifecycle" below.
 
 ## Lifecycle
@@ -24,7 +22,7 @@ owl-firstboot.service starts (ConditionPathExists=/boot/firmware/owl-firstboot.f
         ↓
 startup(): hotspot down → WiFi scan (cached) → hotspot up
         ↓
-phone app joins OWL-XXXX (fixed password "owl-setup"), drives /setup/api/*
+phone app joins OWL-XXXX (the unit's own setup password), drives /setup/api/*
         ↓
 either  finish(standalone): user sets a permanent hotspot password
 or      wifi/join → OWL switches to the customer's network (auto-reverts to
@@ -40,12 +38,12 @@ All endpoints are JSON under `/setup/api/`; errors are
 `{"success": false, "error": "..."}`. See the `API.md` contract in the
 owl-app repo for full request/response shapes.
 
-**Transport (contract 5, O-5):** `https://10.42.0.1:8088` with the dashboard's
+**Transport (contract 5):** `https://10.42.0.1:8088` with the dashboard's
 self-signed certificate (`/etc/ssl/certs/owl.crt`, written by
 `controller/shared/setup.sh`). A dev machine without the certificate falls back
 to plain HTTP and logs an error.
 
-**Setup session (contract 5, O-5):** the first phone to `POST /setup/api/session`
+**Setup session (contract 5):** the first phone to `POST /setup/api/session`
 gets a token (201; the same phone re-opening gets 200). Every route that changes
 the unit (`wifi/join`, `controller/join`, `hotspot/restore`, `finish`,
 `cloud/provision`) needs it in `X-Setup-Session`, else `403
@@ -63,7 +61,7 @@ fields don't bump; old servers without the field are treated as version 1.
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/setup/api/session` | POST | open or re-open the setup session → `{session}` (201 new, 200 same phone), 409 `setup_in_use` |
-| `/setup/api/info` | GET | device id, version, `contract_version`, hotspot, camera check, owl.service state, `identity` (`hw_id`, `tier` otp\|disk\|none, key `fingerprint`, `noktura_serial`), `cloud` (read from `[Cloud]` in `CONTROLLER.ini`, O-18; null until provisioned) and `clock_synced` (NTP state from `timedatectl`) |
+| `/setup/api/info` | GET | device id, version, `contract_version`, hotspot, camera check, owl.service state, `identity` (`hw_id`, `tier` otp\|disk\|none, key `fingerprint`, `noktura_serial`), `cloud` (read from `[Cloud]` in `CONTROLLER.ini`; null until provisioned) and `clock_synced` (NTP state from `timedatectl`) |
 | `/setup/api/identity` | GET | identity plus the public key PEM (`public_key`); the app sends it to Noktura when a maker registers a unit Noktura has never seen |
 | `/setup/api/camera/frame` | GET | single JPEG (proxy of owl.py :8001) |
 | `/setup/api/camera/stream` | GET | MJPEG stream proxy |
@@ -73,9 +71,9 @@ fields don't bump; old servers without the field are treated as version 1.
 | `/setup/api/wifi/result` | GET | join outcome (persisted across reboots); includes `warning` for non-fatal problems (`owl_restart_failed`, `hotspot_unavailable`) |
 | `/setup/api/status` | GET | state machine + network mode (polled pre/post switch) |
 | `/setup/api/hotspot/restore` | POST | abandon client attempt, re-raise the AP |
-| `/setup/api/controller/join` | POST | join a rig: `{ssid, password, device_id, static_ip, gateway, subnet_prefix, broker_ip, broker_port, dns?}` (identity assigned by the controller's `/api/fleet/reserve`; IPs and int ranges validated) → 202, switch 5 s later |
+| `/setup/api/controller/join` | POST | join a rig: `{ssid, password, device_id, static_ip, gateway, subnet_prefix, broker_ip, broker_port, dns?, broker_password?}` (identity assigned by the controller's `/api/fleet/reserve`; IPs and int ranges validated) → 202, switch 5 s later. `broker_password` (3.30) is the rig broker login from the same reserve answer: stored as `[MQTT] broker_password` and sent with the device id on every connect; a join without it clears an old one. 400 when it is not 16 to 128 letters, digits, `-` or `_` |
 | `/setup/api/finish` | POST | `{mode: standalone\|wifi\|controller, new_password?}` → teardown |
-| `/setup/api/cloud/provision` | POST | session required. The bridge credential the app received from Noktura (`{broker_host, broker_port, device_id, username, password, portal_url, storage_host, replace?}`) → root helper `/usr/local/sbin/owl-cloud-provision`, which runs the root-owned copy `/usr/local/lib/owl/owl_cloud_provision.sh` (O-1; password on stdin, never argv). Can take up to ~120 s (mosquitto install/restart). 400 bad payload, 409 `cloud_site_conflict` when the unit is already on a different Noktura site and `replace` is not true, 500 helper failure with `detail` |
+| `/setup/api/cloud/provision` | POST | session required. The bridge credential the app received from Noktura (`{broker_host, broker_port, device_id, username, password, portal_url, storage_host, replace?}`) → root helper `/usr/local/sbin/owl-cloud-provision`, which runs the root-owned copy `/usr/local/lib/owl/owl_cloud_provision.sh` (password on stdin, never argv). Can take up to ~120 s (mosquitto install/restart). 400 bad payload, 409 `cloud_site_conflict` when the unit is already on a different Noktura site and `replace` is not true, 500 helper failure with `detail` |
 
 ## Controller join (networked rigs)
 
@@ -111,18 +109,17 @@ before raising the AP (no phone is connected yet, so nothing drops).
 
 ## Scripts and lifecycle
 
-Added 2026-09-17 (cross-repo review, O-16 to O-21 and the "one ship path"
-decision). Which script does what, who runs it, and where state lives.
+Which script does what, who runs it, and where state lives.
 
 | Script | Run by | As | Does |
 |---|---|---|---|
 | `owl_setup.sh` | person | user (never sudo) | Full install. No option: maker install (interactive). `--factory [--yes]`: the only ship command. |
 | `owl_identity.sh` | person | root | Device identity in `/etc/owl-identity/`. `--otp` (CM5/Pi 5 OTP key, permanent, type `GENKEY`), `--disk` (key file, makers), `--show` (JSON), `--serial OWL-…` (optional local label), `--sign FILE` (bench spike). No other script writes identity. |
-| `controller/shared/setup.sh` | `owl_setup.sh` (or a person re-running network setup) | root | Hotspot/network, dashboard, nginx certificate, device token, and for every standalone unit the cloud helper. Preserves `[Cloud]` and `[Security]` when it rewrites `CONTROLLER.ini` (O-17). |
+| `controller/shared/setup.sh` | `owl_setup.sh` (or a person re-running network setup) | root | Hotspot/network, dashboard, nginx certificate, device token, and for every standalone unit the cloud helper. Preserves `[Cloud]` and `[Security]` when it rewrites `CONTROLLER.ini`. |
 | `controller/setup/install_firstboot.sh` | `owl_setup.sh` / `setup.sh` | root | `--arm` / `--disarm` first boot, `--camera-config`, `--gps-config`, `--cloud-helper`. |
 | `owl_cloud_provision.sh` | the root helper (phone app), or a person for manual rigs | root | Mosquitto bridge to Noktura, `[Cloud]`, credentials in `~/.owl/cloud`. |
-| `owl_update.sh` | dashboard / cloud `update_software` | user (systemd-run) | git + pip update with rollback. `--ref latest` (the app's default since v3.26.1) = newest `vX.Y.Z` tag. Before restarting, `tools/import_check.py` confirms every repo module the services import exists; then owl.service **and** owl-dash.service are restarted and health-checked, and either failing rolls back. Does **not** refresh the root helper copy (O-23): after an update that changes `owl_cloud_provision.sh`, run `sudo bash controller/setup/install_firstboot.sh --cloud-helper`. The Wi-Fi fallback (`utils/net_watchdog.py`) runs inside owl.py as the OWL user, so updates deliver it. |
-| `tools/factory/` (git-ignored, start with `python tools/owl_factory.py`) | Guy / factory, **laptop only** | laptop user | Factory provisioning tools: `owl_provision.py` drives a unit over SSH and registers it with Noktura using the factory token; `noktura_register.sh` is the earlier single-step version. Not part of the public repository. |
+| `owl_update.sh` | dashboard / cloud `update_software` | user (systemd-run) | git + pip update with rollback. `--ref latest` (the app's default since v3.26.1) = newest `vX.Y.Z` tag. Before restarting, `tools/import_check.py` confirms every repo module the services import exists; then owl.service **and** owl-dash.service are restarted and health-checked, and either failing rolls back. Does **not** refresh the root helper copy: after an update that changes `owl_cloud_provision.sh`, run `sudo bash controller/setup/install_firstboot.sh --cloud-helper`. The Wi-Fi fallback (`utils/net_watchdog.py`) runs inside owl.py as the OWL user, so updates deliver it. |
+| `tools/factory/` (git-ignored, start with `python tools/owl_factory.py`) | the factory, **laptop only** | laptop user | Factory provisioning tools: `owl_provision.py` drives a unit over SSH and registers it with Noktura using the factory token; `noktura_register.sh` is the earlier single-step version. Not part of the public repository. |
 | `dev/clean.sh` | `owl_setup.sh --factory` (last step, detached) | root | Strips dev residue before boxing. |
 
 ```mermaid
@@ -163,7 +160,7 @@ flowchart TB
 - Identity: `/etc/owl-identity/` (`device.pub`, `tier`, `device.key` for the disk tier only, optional `noktura_serial`).
 - Cloud: `/etc/mosquitto/conf.d/owl-cloud.conf`, `[Cloud]` in `config/CONTROLLER.ini`, `~/.owl/cloud/`.
 - Setup armed: `/boot/firmware/owl-firstboot.flag`.
-- Root helpers: `/usr/local/sbin/owl-firstboot-arm`, `/usr/local/sbin/owl-cloud-provision`; the provision script they run: `/usr/local/lib/owl/` (root-owned, so the OWL user cannot edit what root runs, O-1).
+- Root helpers: `/usr/local/sbin/owl-firstboot-arm`, `/usr/local/sbin/owl-cloud-provision`; the provision script they run: `/usr/local/lib/owl/` (root-owned, so the OWL user cannot edit what root runs).
 
 **Where the serial comes from.** Noktura issues it when the unit is registered.
 Nothing needs typing back onto the unit: the phone app reads the key fingerprint
@@ -180,8 +177,7 @@ later.
 
 **Clock.** The Pi has no RTC. The bridge needs a correct clock for TLS, so the
 dashboard and the setup API report `clock_synced` and the app shows "Waiting for
-the clock" until NTP syncs. The unit does not fake the time (no `fake-hwclock`;
-decided 2026-09-17).
+the clock" until NTP syncs. The unit does not fake the time (no `fake-hwclock`).
 
 ## Shipping / demo-image prep
 
@@ -193,7 +189,7 @@ bash owl_setup.sh --factory
 ```
 
 Non-interactive: base install, standalone setup with hotspot `OWL-XXXX`
-(suffix from the Pi serial) and the fixed setup password, nRF9151 GPS, the
+(suffix from the Pi serial) and its own setup password, nRF9151 GPS, the
 unit's own `config/GEOMETRY.ini` at a 10% crop (v3.28.0, kept if it already
 has one), then arms first-boot. `--ship` and `--ship-gps` were removed in v3.19.0 with no
 aliases.
@@ -297,18 +293,18 @@ the flag was absent at boot, nothing is ever checked).
 
 ## Security posture (deliberate, revisit before mass rollout)
 
-Since v3.19.0 (O-5): the setup API is HTTPS and one phone holds the setup
+Since v3.19.0: the setup API is HTTPS and one phone holds the setup
 session, so a second phone in radio range cannot join Wi-Fi, finish setup or
 overwrite the cloud credential. `cloud/provision` also refuses to move a unit to
 a different Noktura site without `replace: true`.
 
-Still open: the hotspot PSK is fixed and public (`owl-setup`) and the app accepts
+Since 3.30 every armed unit has its own setup password. Still open: the app accepts
 the self-signed certificate for private hosts, so an active man-in-the-middle on
 the hotspot during first boot can still intercept. Closed by certificate pinning
-in the full trust chain (OWL-DES-014). Deferred hardening (log only, not needed
-for the prototype): O-12 (identity script edge cases), O-13 (register script
-temp file and token in `ps`), O-22 (root copy writes into user-owned paths).
-Reset-setup on the dashboard is token-guarded (O-19).
+in the full trust chain. Hardening still to do: identity script edge cases,
+the register script's temp file and its token in `ps`, and the root copy
+writing into user-owned paths.
+Reset-setup on the dashboard is token-guarded.
 
 ## Tests
 

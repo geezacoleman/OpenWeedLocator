@@ -84,15 +84,22 @@ def _no_real_writes():
         pytest.fail('test tried to change real files (refused):\n  ' + '\n  '.join(refused))
 
 
+UNIT_SETUP_PASSWORD = 'abcd-efgh-2345'
+
+
 @pytest.fixture(autouse=True)
 def _system_files_in_tmp(tmp_path_factory, monkeypatch):
     """System files production code edits by absolute path (/etc/hosts, the
     avahi service file) point into a temp directory. As root, the first-boot tests
     used to add their test hostname to the machine's real /etc/hosts."""
     etc = tmp_path_factory.mktemp('etc')
+    # The unit's own setup hotspot password (3.30): a made-up one, so a test
+    # never reads the real file on a machine that happens to be an OWL
+    (etc / 'setup_psk').write_text(UNIT_SETUP_PASSWORD + '\n')
     for module_name, attr, name in (
             ('utils.network_manager', 'ETC_HOSTS', 'hosts'),
-            ('controller.setup.firstboot_state', 'AVAHI_SERVICE_FILE', 'owl-setup.service')):
+            ('controller.setup.firstboot_state', 'AVAHI_SERVICE_FILE', 'owl-setup.service'),
+            ('controller.setup.firstboot_state', 'SETUP_PASSWORD_FILE', 'setup_psk')):
         module = sys.modules.get(module_name) or importlib.import_module(module_name)
         monkeypatch.setattr(module, attr, str(etc / name))
 
@@ -381,6 +388,10 @@ def networked_test_client(tmp_config_dir):
         mock_ctrl.mqtt_connected = True
         mock_ctrl.mqtt_client = MagicMock()
         mock_ctrl.owls_state = {}
+        # Rig broker login (3.30): off, and no helper on this machine
+        mock_ctrl.require_login = False
+        mock_ctrl.login_error = None
+        mock_ctrl.issue_broker_login.return_value = None
 
         # Make request_device_config return sample data by default
         mock_ctrl.request_device_config.return_value = {
@@ -428,6 +439,9 @@ def networked_test_client(tmp_config_dir):
             yield client, mock_ctrl
 
 
+FIXTURE_DEVICE_TOKEN = 'fixture-device-token'
+
+
 @pytest.fixture
 def standalone_test_client(tmp_config_dir):
     """Flask test_client for the standalone OWLDashboard config editor.
@@ -456,8 +470,13 @@ def standalone_test_client(tmp_config_dir):
     import controller.standalone.standalone as sa_mod
     importlib.reload(sa_mod)
 
+    # Every unit has a device token since 3.30 (no token = maintenance routes
+    # refused), and the client below sends it on every request, as the paired
+    # app does. A test of the guard itself sets dashboard.token_reader or
+    # passes its own X-Device-Token header.
     with patch.object(sa_mod.DashMQTTSubscriber, 'start'), \
-            patch.object(sa_mod, 'get_rpi_version', return_value='unknown'):
+            patch.object(sa_mod, 'get_rpi_version', return_value='unknown'), \
+            patch.object(sa_mod, 'make_token_reader', return_value=lambda: FIXTURE_DEVICE_TOKEN):
         dashboard = sa_mod.OWLDashboard()
     dashboard.mqtt_client.client = MagicMock()
 
@@ -488,4 +507,5 @@ def standalone_test_client(tmp_config_dir):
     dashboard.app.config['TESTING'] = True
 
     with dashboard.app.test_client() as client:
+        client.environ_base['HTTP_X_DEVICE_TOKEN'] = FIXTURE_DEVICE_TOKEN
         yield client, dashboard, tmp_config_dir

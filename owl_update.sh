@@ -6,6 +6,7 @@
 # Updates the OWL repo to a named git ref (branch or tag) while preserving
 # per-unit field configuration, then reinstalls Python dependencies and
 # restarts the service. On ANY failure after changes begin, automatically
+
 # rolls back to the pre-update state.
 #
 # USAGE
@@ -31,10 +32,20 @@
 #                      that tools/model_support_setup.sh installs, then reboots
 #                      once the update is complete so the driver loads.
 #   --yes              Manual mode: don't prompt before restarting the service
+#   --allow-downgrade  Manual runs only: install a release older than the
+#                      one installed. A factory unit refuses that from the
+#                      app, the dashboard, Noktura and the rig controller.
 #   --recover          Roll back a run that was cut off (power cut, reboot,
 #                      kill): reads .update_journal.json, restores the
 #                      pre-update commit, field config and stash. Launched
 #                      by tools/update_guard.py at the next start.
+#
+# RELEASE CHECK (3.30)
+#   After the fetch and before anything changes, tools/verify_release.sh
+#   checks the target: a factory unit installs only a tag signed with the
+#   release key in /etc/owl-release/allowed_signers, and no release older
+#   than its own. A self-built unit checks and only warns. Refused = status
+#   'error', no rollback point, repository and services untouched.
 #
 # STATUS FILE
 #   Written atomically before each phase; consumed by OWLMQTTPublisher and
@@ -93,6 +104,7 @@ WITH_HAILO=0
 # user can write). Installed by controller/shared/setup.sh.
 HAILO_HELPER=/usr/local/lib/owl/hailo_setup.sh
 RECOVER=0
+ALLOW_DOWNGRADE=0
 
 SERVICE=""
 DASH_SERVICE=""           # owl-dash.service on an OWL that has the dashboard
@@ -133,6 +145,22 @@ pip_install() {
     TMPDIR="$PIP_TMP" "$VENV/bin/pip" install --no-input --no-cache-dir "$@"
 }
 
+# Exact versions from the reference unit (tools/make_lock.sh), given to pip as
+# constraints. A ref with no lock, or a lock with no versions in it yet,
+# installs as before. A locked install that fails (a version with no build for
+# this unit's Python, say) is repeated without the lock: a lock must never be
+# the reason an update fails.
+pip_install_locked() {
+    local lock="$1"
+    shift
+    if grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*==' "$lock" 2>/dev/null; then
+        log "Using the exact versions in $(basename "$lock")"
+        if pip_install -c "$lock" "$@"; then return 0; fi
+        log "WARNING: install with the locked versions failed. Installing without the lock: versions may differ from the release"
+    fi
+    pip_install "$@"
+}
+
 install_ai_deps() {
     # Hold numpy and OpenCV where they are. ultralytics wants opencv-python,
     # which pip doesn't know opencv-contrib-python already provides, so it
@@ -145,20 +173,39 @@ install_ai_deps() {
     v="$("$VENV/bin/pip" show opencv-contrib-python 2>/dev/null | sed -n 's/^Version: //p' || true)"
     if [[ -n "$v" ]]; then echo "opencv-python==$v" >>"$constraints"; fi
 
+    # The AI lock covers the rest. Its own numpy and OpenCV lines are left
+    # out: on this unit the two holds above decide those, and two different
+    # versions for one package would fail the install.
+    local lock="$PIP_TMP/requirements-gog.lock"
+    grep -Eiv '^(numpy|opencv-python)==' "$REPO_DIR/requirements-gog.lock" >"$lock" 2>/dev/null || true
+
     # requirements-gog.txt pins torch +cpu; the check catches a ref that doesn't.
-    pip_install -c "$constraints" -r "$REPO_DIR/requirements-gog.txt"
+    pip_install_locked "$lock" -c "$constraints" -r "$REPO_DIR/requirements-gog.txt"
     "$VENV/bin/python" -c 'import torch, ultralytics, cv2; assert torch.version.cuda is None, "CUDA torch installed"; print("AI ready: torch", torch.__version__, "ultralytics", ultralytics.__version__, "OpenCV", cv2.__version__)'
+}
+
+# --- Security event log ---------------------------------------------------------
+# One line per finished run (utils/security_log.py). Never fatal, and silent
+# on a tree from before 3.30 that has no such file.
+security_event() {
+    local outcome=failed
+    if [[ "$1" == "complete" ]]; then outcome=ok; fi
+    /usr/bin/python3 -I "$REPO_DIR/utils/security_log.py" update_result "$outcome" \
+        "result=$1" "ref=$REF" "from=$FROM_DESC" "to=$TO_DESC" "reason=${2:-}" >/dev/null 2>&1 || true
 }
 
 # --- Status file --------------------------------------------------------------
 write_status() {
-    local status="$1" error="${2:-}" rollback_failed="${3:-false}"
+    local status="$1" error="${2:-}" rollback_failed="${3:-false}" code="${4:-}"
+    case "$status" in
+        complete|rolled_back|error) security_event "$status" "$error" ;;
+    esac
     # Built with system python3: the venv may be mid-reinstall, and python
     # handles JSON escaping of arbitrary error strings.
-    /usr/bin/python3 - "$STATUS_FILE" <<'PYEOF' "$status" "$error" "$rollback_failed" "$REQUEST_ID" "$REF" "$FROM_DESC" "$TO_DESC" "$STARTED_AT" "$LOG_FILE"
+    /usr/bin/python3 - "$STATUS_FILE" <<'PYEOF' "$status" "$error" "$rollback_failed" "$REQUEST_ID" "$REF" "$FROM_DESC" "$TO_DESC" "$STARTED_AT" "$LOG_FILE" "$code"
 import json, os, sys, time
 path = sys.argv[1]
-status, error, rollback_failed, request_id, ref, from_d, to_d, started, log = sys.argv[2:11]
+status, error, rollback_failed, request_id, ref, from_d, to_d, started, log, code = sys.argv[2:12]
 payload = {
     "request_id": request_id,
     "status": status,
@@ -166,6 +213,7 @@ payload = {
     "from": from_d,
     "to": to_d,
     "error": error,
+    "code": code,
     "rollback_failed": rollback_failed == "true",
     "started_at": int(started),
     "updated_at": int(time.time()),
@@ -220,11 +268,28 @@ clear_journal() {
 }
 
 fail_terminal() {
-    # Terminal error before any repo changes — no rollback needed.
-    local msg="$1"
+    # Terminal error before any repo changes — no rollback needed. A code,
+    # where there is one, is what other software goes by; the text is for people.
+    local msg="$1" code="${2:-}"
     log "ERROR: $msg"
-    write_status error "$msg"
+    write_status error "$msg" false "$code"
     exit 1
+}
+
+# --- Release check (3.30) -------------------------------------------------------
+# Before the rollback point: a refused release leaves nothing behind.
+verify_release() {
+    local ref_type="$1" installed="$2" checker="$REPO_DIR/tools/verify_release.sh"
+    local out rc=0 extra=()
+    if [[ "$ALLOW_DOWNGRADE" == "1" ]]; then extra+=(--allow-downgrade); fi
+    out="$(bash "$checker" --ref "$REF" --type "$ref_type" --installed "$installed" ${extra[@]+"${extra[@]}"} 2>&1)" || rc=$?
+    if [[ -n "$out" ]]; then log "$out"; fi
+    case "$rc" in
+        0)  ;;
+        10) fail_terminal "Release not signed by Noktura" release_not_signed ;;
+        11) fail_terminal "Release older than installed ($installed)" release_older ;;
+        *)  fail_terminal "Release check failed" release_check_failed ;;
+    esac
 }
 
 # --- Failure handling / rollback ----------------------------------------------
@@ -300,7 +365,7 @@ rollback() {
     fi
 
     # Best-effort dependency restore from the rolled-back tree.
-    pip_install -r "$REPO_DIR/$REQUIREMENTS" >/dev/null 2>&1 || log "WARNING: pip restore failed (continuing)"
+    pip_install_locked "$REPO_DIR/${REQUIREMENTS%.txt}.lock" -r "$REPO_DIR/$REQUIREMENTS" >/dev/null 2>&1 || log "WARNING: pip restore failed (continuing)"
 
     if [[ "$NO_RESTART" != "1" ]]; then
         if [[ -n "$DASH_SERVICE" ]]; then
@@ -390,6 +455,7 @@ while [[ $# -gt 0 ]]; do
         --with-ai)      WITH_AI=1; shift ;;
         --with-hailo)   WITH_HAILO=1; WITH_AI=1; shift ;;
         --recover)      RECOVER=1; shift ;;
+        --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -441,6 +507,10 @@ main() {
     esac
     if [[ "$WITH_AI" == "1" && "$PROFILE" != "owl" ]]; then
         fail_terminal "--with-ai installs AI on an OWL, not on the $PROFILE"
+    fi
+    # An older release goes on by hand, by someone logged in to the unit
+    if [[ "$ALLOW_DOWNGRADE" == "1" && "$UNATTENDED" == "1" ]]; then
+        fail_terminal "--allow-downgrade is for a manual run over SSH"
     fi
     if [[ "$WITH_HAILO" == "1" && "$NO_RESTART" == "1" ]]; then
         fail_terminal "--with-hailo needs a reboot at the end, so it cannot run with --no-restart"
@@ -524,6 +594,10 @@ main() {
     FROM_DESC="${old_version}@${old_branch}/${old_commit}"
     log "Current: $FROM_DESC -> target: $REF ($ref_type)"
 
+    # --- Release check -----------------------------------------------------------
+    write_status verifying
+    verify_release "$ref_type" "$old_version"
+
     # --- Rollback point ----------------------------------------------------------
     ROLLBACK_COMMIT="$(git rev-parse HEAD)"
     ROLLBACK_BRANCH="$(git symbolic-ref -q --short HEAD || true)"
@@ -601,7 +675,7 @@ main() {
     # --- Dependencies ---------------------------------------------------------------
     write_status installing_deps
     log "Installing Python dependencies ($REQUIREMENTS)..."
-    pip_install -r "$REPO_DIR/$REQUIREMENTS"
+    pip_install_locked "$REPO_DIR/${REQUIREMENTS%.txt}.lock" -r "$REPO_DIR/$REQUIREMENTS"
     if [[ "$WITH_AI" == "1" ]]; then
         if [[ ! -f "$REPO_DIR/requirements-gog.txt" ]]; then
             log "ERROR: requirements-gog.txt not found on $REF"

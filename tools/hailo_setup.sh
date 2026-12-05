@@ -11,7 +11,7 @@
 # AI HAT+ 13T) on a Raspberry Pi 5 or Compute Module 5: one driver line, HailoRT 4.23.
 # The Hailo-10H (AI HAT+ 2) needs HailoRT 5.x, which cannot share an image with 4.x: it is
 # not set up here (utils/ai_capability.py reports it so the screens say "not supported").
-# docs/HAILO.md has the rest. Also run as root from /usr/local/lib/owl by
+# Also run as root from /usr/local/lib/owl by
 # owl_update.sh --with-hailo (Set up Hailo in the dashboard and the app).
 #
 # What install changes, all safe to re-run:

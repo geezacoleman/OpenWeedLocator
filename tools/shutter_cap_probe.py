@@ -19,7 +19,7 @@ What to look for in probe.txt
              (in a dim room) -> the cap works with auto gain
     release: ExposureTime back to the `auto` value
     If ExposureTime ignores the cap, or AnalogueGain is stuck at 1.0 under
-    the cap, send probe.txt to Guy before using the cap in the field.
+    the cap, send probe.txt to support@noktura.tech before using the cap in the field.
 
 Run on the OWL (stop owl.service first so the camera is free):
 

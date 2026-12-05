@@ -11,8 +11,8 @@ MQTT state ('ai') and the dashboards refuse AI modes it cannot run:
                'runtime': bool, 'hailort': '4.23.0' | None},
      'accelerator': 'hailo8' | 'hailo8l' | 'cpu' | None}
 
-The Hailo-8 and the Hailo-8L (Raspberry Pi AI Kit, AI HAT+ 13T) are supported
-(2026-11-20; docs/HAILO.md). A Hailo-10H needs the HailoRT 5.x line, which
+The Hailo-8 and the Hailo-8L (Raspberry Pi AI Kit, AI HAT+ 13T) are supported.
+A Hailo-10H needs the HailoRT 5.x line, which
 cannot share an image with 4.x: it is reported so the screens can say "not
 supported" and AI runs on the CPU. lspci names the 8 and 8L the same, so
 the chip comes from hailortcli once the runtime is installed; None means "a

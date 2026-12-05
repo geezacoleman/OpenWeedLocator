@@ -1,4 +1,4 @@
-"""R2 (v3.10.0) internal (eMMC) storage mode.
+"""Internal (eMMC) storage mode (v3.10.0).
 
 OWL 3.0 is a CM5 in a sealed enclosure: no USB port, 16 GB eMMC shared with
 the OS. Recording must work on internal storage behind a hard free-space
@@ -20,7 +20,7 @@ DiskUsage = namedtuple('usage', ['total', 'used', 'free'])
 
 
 # ---------------------------------------------------------------------------
-# DirectorySetup: internal + auto modes (Phase 5)
+# DirectorySetup: internal + auto modes
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit
@@ -147,7 +147,7 @@ class TestDirectorySetupInternal:
 
 
 # ---------------------------------------------------------------------------
-# Config validation for the new keys (Phase 5)
+# Config validation for the new keys
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit
@@ -202,7 +202,7 @@ class TestStorageLocationConfig:
 
 
 # ---------------------------------------------------------------------------
-# Floor watchdog: status indicator internal mode (Phase 6)
+# Floor watchdog: status indicator internal mode
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit
@@ -302,7 +302,7 @@ class TestInternalFloorWatchdog:
 
 
 # ---------------------------------------------------------------------------
-# State plumbing: OWLMQTTPublisher.set_storage_status (Phase 6)
+# State plumbing: OWLMQTTPublisher.set_storage_status
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit

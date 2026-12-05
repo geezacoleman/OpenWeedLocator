@@ -5,8 +5,10 @@ Network reconfig, password changes, and power control for the phone app.
 Mutating routes require the per-device token minted at provisioning
 (CONTROLLER.ini [Security] device_token) via the X-Device-Token header.
 
-Token semantics:
-- No token on the device -> allow (legacy units keep working headerless).
+Token semantics (3.30):
+- No token can be read -> 403 device_token_missing. Never "no token, so
+  allowed": the dashboard creates a token at start when its settings file
+  has none (ensure_device_token), so the guard is always on.
 - Token present + wrong/missing header -> 403.
 - NO localhost bypass: nginx proxies every request from 127.0.0.1, so a
   bypass would neuter the auth entirely.
@@ -17,6 +19,7 @@ exercise it against a bare Flask app with injected fakes.
 
 import configparser
 import functools
+import hashlib
 import logging
 import os
 import secrets
@@ -27,18 +30,29 @@ import threading
 import time
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, g, jsonify, request
 
 from utils.network_manager import NetworkManagerError
 from utils import software_update
 from utils import cloud_provision
+from utils import security_log
 from utils.device_identity import read_identity
-from controller.setup.firstboot_state import SETUP_HOTSPOT_PSK
 from utils.internet_probe import probe_internet
 from controller.standalone.network_settings import (
     SWITCH_DELAY_S, TEMP_CON_NAME, TEMP_REVERT_DELAY_S, TEMP_TTL_S)
 
 PASSWORD_HELPER = '/usr/local/sbin/owl-set-user-password'
+# Root-owned helpers installed by tools/ce_hardening_setup.sh (3.30). They
+# take a fixed word or nothing, never a path or a value from the request.
+SSH_HELPER = '/usr/local/sbin/owl-ssh-switch'
+ERASE_HELPER = '/usr/local/sbin/owl-erase'
+ERASE_CONFIRM_WORD = 'erase'
+ERASE_NO_WAY_BACK = 3         # owl-erase request: no setup hotspot and no cable
+ERASE_UPDATE_RUNNING = 4      # owl-erase request: an update is part-way
+FIRSTBOOT_UNIT = '/etc/systemd/system/owl-firstboot.service'
+SSH_ENABLED_LINKS = ('/etc/systemd/system/multi-user.target.wants/ssh.service',
+                     '/etc/systemd/system/sockets.target.wants/ssh.socket')
+HARDENING_MISSING_ERROR = 'Security settings not installed. Run: sudo bash ~/owl/tools/ce_hardening_setup.sh'
 MIN_PASSWORD_LENGTH = 8
 HOTSPOT_APPLY_DELAY_S = 5   # lets the 202 reach the phone before the AP re-keys
 POWER_DELAY_S = 3           # lets the response flush before shutdown/reboot
@@ -60,6 +74,13 @@ DASHBOARD_RESTART_DELAY_S = 2
 # the route locks for TOKEN_RECOVERY_LOCK_S.
 TOKEN_RECOVERY_MAX_FAILURES = 5
 TOKEN_RECOVERY_LOCK_S = 300
+# Wrong tries only count together when they are this close: an old mistake
+# plus one typo months later must not lock pairing.
+TOKEN_RECOVERY_FORGET_S = 900
+# SHA-256 of the setup hotspot password every unit shared before 3.30. Kept as
+# a hash so token recovery can still refuse it on a unit that has not moved
+# off it, without the old password being written anywhere in the code.
+OLD_SHARED_PSK_SHA256 = '59f7b34d09a3dfdb6c727c8d58e229ae5616201ea17264f4d159171b5d426cef'
 
 
 def make_token_reader(controller_ini_path):
@@ -81,13 +102,13 @@ def make_token_reader(controller_ini_path):
             config = configparser.ConfigParser()
             read_ok = config.read(controller_ini_path)
             if not read_ok:
-                # configparser silently skips unreadable files — that would
-                # quietly disable the token guard (legacy-allow) on a device
-                # that HAS a token, so shout once per mtime change.
+                # configparser silently skips unreadable files: no token can
+                # be read, so every maintenance route answers 403 until the
+                # file is readable again. Shout once per mtime change.
                 logging.getLogger(__name__).error(
                     "CONTROLLER.ini exists but could not be read (check "
-                    "ownership/permissions: ls -l %s) - device token guard "
-                    "is disabled", controller_ini_path)
+                    "ownership/permissions: ls -l %s) - maintenance routes "
+                    "are refused until it can", controller_ini_path)
             cache['token'] = config.get('Security', 'device_token',
                                         fallback=None) or None
             cache['mtime'] = mtime
@@ -96,17 +117,90 @@ def make_token_reader(controller_ini_path):
     return read_token
 
 
+DEVICE_TOKEN_MISSING_DETAIL = (
+    'No device token. Restart the OWL. If it stays, run: '
+    'sudo chown owl:owl ~/owl/config/CONTROLLER.ini')
+
+
+def device_token_missing():
+    """The 403 every maintenance route gives when no token can be read."""
+    return jsonify({'success': False, 'error': 'device_token_missing',
+                    'detail': DEVICE_TOKEN_MISSING_DETAIL}), 403
+
+
+def ensure_device_token(controller_ini_path):
+    """Give a settings file that has no device token one. True when created.
+
+    Called when the dashboard starts, so the guard is on for every unit: an
+    OWL set up before tokens existed gets one here and the app earns it with
+    the hotspot password (POST /api/settings/token), as it does after a
+    reset. A missing or unreadable file is left alone (the routes answer 403
+    and say why). Edited as text: configparser would drop the comments.
+    """
+    path = Path(controller_ini_path)
+    try:
+        text = path.read_text(encoding='utf-8')
+        config = configparser.ConfigParser()
+        config.read_string(text)
+    except (OSError, UnicodeDecodeError, configparser.Error):
+        return False
+    if config.get('Security', 'device_token', fallback=''):
+        return False
+    lines = text.splitlines()
+    token_line = f'device_token = {secrets.token_urlsafe(32)}'
+    for i, line in enumerate(lines):
+        if line.strip() == '[Security]':
+            # drop an empty 'device_token =' so the key is not there twice
+            lines = [kept for kept in lines
+                     if kept.split('=')[0].strip() != 'device_token']
+            lines.insert(lines.index(line) + 1, token_line)
+            break
+    else:
+        lines += ['', '[Security]', token_line]
+    tmp = path.with_name(path.name + '.tmp')
+    try:
+        tmp.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+    except OSError as e:
+        logging.getLogger(__name__).error(
+            "Could not write a device token to %s: %s", controller_ini_path, e)
+        return False
+    logging.getLogger(__name__).info("Device token created in CONTROLLER.ini [Security]")
+    return True
+
+
 def check_device_token(token_reader):
-    """Shared guard body: returns a 403 Flask response when a token exists
-    on the device and the request's X-Device-Token doesn't match; None when
-    the request may proceed (match, or legacy no-token device)."""
+    """Shared guard body: a 403 Flask response when no device token can be
+    read, or the request's X-Device-Token doesn't match it; None when the
+    request may proceed."""
     expected = token_reader() if token_reader else None
-    if expected:
-        provided = request.headers.get('X-Device-Token', '')
-        if not secrets.compare_digest(provided, expected):
-            return jsonify({'success': False,
-                            'error': 'Invalid or missing device token'}), 403
+    if not expected:
+        _token_refused('no_token_on_unit')
+        return device_token_missing()
+    provided = request.headers.get('X-Device-Token', '')
+    if not secrets.compare_digest(provided.encode('utf-8'), expected.encode('utf-8')):
+        _token_refused('wrong' if provided else 'missing')
+        return jsonify({'success': False,
+                        'error': 'Invalid or missing device token'}), 403
     return None
+
+
+def _token_refused(reason):
+    """Security log: a guarded route refused a request. The after-request
+    hook then leaves this request alone (one entry, not two)."""
+    security_log.record('device_token', 'refused', 'dashboard', reason=reason,
+                        route=request.path, address=request.remote_addr)
+    g.security_logged = True
+
+
+def ssh_enabled():
+    """True when SSH starts at boot, False when it is switched off, None where
+    that cannot be told (not a systemd Linux). Two file checks: the dashboard
+    asks every couple of seconds."""
+    if not os.path.isdir('/etc/systemd/system'):
+        return None
+    return any(os.path.islink(link) for link in SSH_ENABLED_LINKS)
 
 
 def _git_info():
@@ -214,16 +308,9 @@ def create_settings_blueprint(manager, token_reader, mqtt_getter, logger=None,
     def cloud_provision_route():
         # Same payload the first-boot API takes at /setup/api/cloud/provision;
         # this one serves units that were set up before claiming, or that
-        # need a rotated credential. Token-guarded like every mutating route,
-        # and unlike the others it FAILS CLOSED on a unit with no token: the
-        # legacy allow would let anyone on the network re-point the bridge
-        # (cross-repo review 2026-09-17, O-10). setup.sh gives every
-        # standalone unit a token; the app re-earns it via /api/settings/token.
-        if not (token_reader() if token_reader else None):
-            return jsonify({'success': False, 'error': 'device_token_missing',
-                            'detail': 'This OWL has no device token. Re-run '
-                                      'controller/shared/setup.sh or finish '
-                                      'setup in the OWL app.'}), 403
+        # need a rotated credential. Token-guarded like every mutating route
+        # (403 device_token_missing on a unit with no readable token; the
+        # app re-earns a token via /api/settings/token).
         data = request.get_json(silent=True) or {}
         try:
             cloud_provision.refuse_networked_owl(controller_ini_path)
@@ -373,7 +460,7 @@ def create_settings_blueprint(manager, token_reader, mqtt_getter, logger=None,
         # The newest vX.Y.Z tag (owl_update.sh resolves it). A branch tip is
         # whatever was pushed last: v3.26.0 reached a unit that way untagged
         # and broken. Branches stay one explicit `ref` away.
-        return 'latest'
+        return software_update.DEFAULT_REF
 
     def _version_payload():
         return {'version': _software_version(),
@@ -440,13 +527,29 @@ def create_settings_blueprint(manager, token_reader, mqtt_getter, logger=None,
     @bp.route('/api/ai/setup_hailo', methods=['POST'])
     @guard
     def ai_setup_hailo():
-        """Set up the Hailo (docs/HAILO.md §2): Install AI plus the Hailo
+        """Set up the Hailo: Install AI plus the Hailo
         driver and runtime, then a reboot. Progress is the update's. Needs
         internet and the root helper tools/model_support_setup.sh installs:
         refused at once without it, not 20 minutes into the update."""
         if not software_update.hailo_helper_ready(runner):
             return _fail(503, 'hailo_setup_unavailable', software_update.HAILO_HELPER_MISSING_ERROR)
         return _launch_update(_default_ref(), with_ai=True, with_hailo=True)
+
+    @bp.route('/api/settings/update/notes')
+    @guard
+    def update_notes():
+        """What an update would install, for the app to show before the
+        owner confirms: the target's version and its release notes, the
+        security and privacy part separate so it can go first. ?ref= as for
+        update/start (default: the latest release)."""
+        ref = str(request.args.get('ref') or _default_ref())
+        if not software_update.valid_ref(ref):
+            return _fail(400, 'invalid_ref', f'Invalid ref: {ref!r}')
+        target = software_update.update_target(ref, runner=runner)
+        if target is None:
+            return _fail(404, 'not_found',
+                         'Release not found. Check the OWL is online')
+        return jsonify(dict(target, success=True, installed=_software_version()))
 
     @bp.route('/api/settings/update/status')
     def update_status():
@@ -604,6 +707,113 @@ def create_settings_blueprint(manager, token_reader, mqtt_getter, logger=None,
         return jsonify({'success': True, 'via': 'direct',
                         'delay_s': POWER_DELAY_S})
 
+    # ------------------------------------------------------------------
+    # Security event log (3.30)
+    # ------------------------------------------------------------------
+    @bp.after_app_request
+    def _security_event(response):
+        # Every route of this dashboard, not only this blueprint's: the
+        # routes and their events are one table in utils/security_log.py
+        if not g.get('security_logged'):
+            security_log.http_event(request.method, request.path, response.status_code,
+                                    address=request.remote_addr)
+        return response
+
+    @bp.route('/api/settings/security-log')
+    @guard
+    def security_events():
+        return jsonify({'success': True,
+                        'entries': security_log.latest(request.args.get('limit'))})
+
+    # ------------------------------------------------------------------
+    # SSH switch (3.30). Ships on; the owner turns it off here.
+    # ------------------------------------------------------------------
+    @bp.route('/api/settings/ssh', methods=['POST'])
+    @guard
+    def set_ssh():
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data.get('enabled'), bool):
+            return jsonify({'success': False,
+                            'error': 'enabled must be true or false'}), 400
+        word = 'on' if data['enabled'] else 'off'
+        if not os.path.exists(SSH_HELPER):
+            return jsonify({'success': False, 'error': HARDENING_MISSING_ERROR}), 503
+        try:
+            result = runner(['/usr/bin/sudo', '-n', SSH_HELPER, word],
+                            capture_output=True, text=True, timeout=30)
+        except Exception as e:
+            log.error(f"SSH switch failed: {type(e).__name__}")
+            return jsonify({'success': False, 'error': 'Could not switch SSH'}), 500
+        if result.returncode != 0:
+            error = (result.stderr or '').strip() or 'Could not switch SSH'
+            log.error(f"SSH switch failed: {error}")
+            return jsonify({'success': False, 'error': error}), 500
+        log.info(f"SSH switched {word} via device settings")
+        g.security_logged = True
+        security_log.record('ssh_switch', 'ok', 'dashboard', state=word)
+        return jsonify({'success': True, 'ssh_enabled': data['enabled']})
+
+    # ------------------------------------------------------------------
+    # Debian security updates (3.30, factory units). They install at the
+    # next start; "Not next time" in the app skips one start.
+    # ------------------------------------------------------------------
+    # Beside the update status file, so both follow the OWL folder
+    os_skip_file = os.path.join(os.path.dirname(os.path.abspath(update_status_file)),
+                                software_update.OS_UPDATES_SKIP_NAME)
+
+    @bp.route('/api/settings/os-updates')
+    def os_updates_status():
+        return jsonify(dict(software_update.os_updates_status(skip_path=os_skip_file),
+                            success=True))
+
+    @bp.route('/api/settings/os-updates/postpone', methods=['POST'])
+    @guard
+    def os_updates_postpone():
+        try:
+            return jsonify(dict(software_update.postpone_os_updates(skip_path=os_skip_file),
+                                success=True))
+        except software_update.CannotPostpone:
+            return _fail(409, 'cannot_postpone',
+                         'Nothing to postpone')
+        except OSError as e:
+            log.error(f"Could not postpone OS updates: {type(e).__name__}")
+            return _fail(500, 'postpone_failed', 'Could not postpone the updates')
+
+    # ------------------------------------------------------------------
+    # Erase everything (3.30). The route only asks: the root helper checks
+    # there is a way back in, leaves a marker and restarts the unit, and
+    # the erase itself runs at that start, before the OWL and this
+    # dashboard (tools/ce_hardening_setup.sh, tools/erase_user_data.py).
+    # ------------------------------------------------------------------
+    @bp.route('/api/settings/erase', methods=['POST'])
+    @guard
+    def erase_everything():
+        data = request.get_json(silent=True) or {}
+        if str(data.get('confirm') or '').strip().lower() != ERASE_CONFIRM_WORD:
+            return _fail(400, 'confirm_needed',
+                         f'Type {ERASE_CONFIRM_WORD} to confirm')
+        if not os.path.exists(ERASE_HELPER):
+            return _fail(503, 'hardening_missing', HARDENING_MISSING_ERROR)
+        try:
+            result = runner(['/usr/bin/sudo', '-n', ERASE_HELPER, 'request'],
+                            capture_output=True, text=True, timeout=30)
+        except Exception as e:
+            log.error(f"Erase request failed: {type(e).__name__}")
+            return _fail(500, 'erase_failed', 'Erase did not start')
+        if result.returncode == ERASE_UPDATE_RUNNING:
+            return _fail(409, 'update_in_progress', 'Update in progress, try again later')
+        if result.returncode == ERASE_NO_WAY_BACK:
+            return _fail(409, 'no_way_back',
+                         'No hotspot and no cable. Connect a cable, try again')
+        if result.returncode != 0:
+            log.error(f"Erase request failed: {(result.stderr or '').strip()}")
+            return _fail(500, 'erase_failed', 'Erase did not start')
+        log.warning("Erase everything requested via device settings; restarting")
+        # armed: the unit comes back in first setup (it has the setup
+        # service). Without it, it comes back as an ordinary dashboard.
+        return jsonify({'success': True, 'restarting_in_s': 3,
+                        'armed': os.path.exists(FIRSTBOOT_UNIT)}), 202
+
     @bp.route('/api/system/shutdown', methods=['POST'])
     @guard
     def system_shutdown():
@@ -621,16 +831,15 @@ def create_settings_blueprint(manager, token_reader, mqtt_getter, logger=None,
     # phone replaced, token rotated by re-provisioning) can re-earn it by
     # proving it knows the hotspot password — the same trust level the
     # token was originally granted under. Deliberately NOT token-guarded.
-    recovery_lock = {'failures': 0, 'lock_until': 0.0}
+    recovery_lock = {'failures': 0, 'lock_until': 0.0, 'last_failure': 0.0}
 
     firstboot_flag = Path(firstboot_flag_path or os.environ.get(
         'OWL_FIRSTBOOT_FLAG', '/boot/firmware/owl-firstboot.flag'))
 
     @bp.route('/api/settings/token', methods=['POST'])
     def recover_token():
-        # An armed unit still has the printed hotspot PSK, which every
-        # unit shares, so it proves nothing yet. The first-boot setup API
-        # hands the token to the phone that finishes setup.
+        # An armed unit has no token to recover yet: the first-boot setup
+        # API hands it to the phone that finishes setup.
         if firstboot_flag.exists():
             return jsonify({'success': False, 'error': 'setup_in_progress',
                             'detail': 'Finish first-boot setup in the OWL app first.'}), 409
@@ -655,15 +864,20 @@ def create_settings_blueprint(manager, token_reader, mqtt_getter, logger=None,
             return jsonify({'success': False,
                             'error': 'Could not verify the hotspot password '
                                      'on this OWL'}), 503
-        # Units finished in wifi/controller mode keep the printed setup PSK,
-        # and the Wi-Fi fallback brings their hotspot up wherever they lose
-        # their network. Knowing a password every OWL shares proves nothing.
-        if actual == SETUP_HOTSPOT_PSK:
+        # A unit set up in Wi-Fi or controller mode before 3.30 may still
+        # have the setup password every OWL used to share on its fallback
+        # hotspot. Knowing a password everyone knows proves nothing. (From
+        # 3.30 each unit has its own, and the armed check above covers it.)
+        if hashlib.sha256(actual.encode('utf-8')).hexdigest() == OLD_SHARED_PSK_SHA256:
             return jsonify({'success': False, 'error': 'setup_password',
                             'detail': 'This OWL still uses the setup hotspot '
                                       'password. Set a hotspot password first.'}), 409
 
-        if not secrets.compare_digest(provided, actual):
+        # bytes: compare_digest raises on a str with a non-ASCII character
+        if not secrets.compare_digest(provided.encode('utf-8'), actual.encode('utf-8')):
+            if now - recovery_lock['last_failure'] > TOKEN_RECOVERY_FORGET_S:
+                recovery_lock['failures'] = 0
+            recovery_lock['last_failure'] = now
             recovery_lock['failures'] += 1
             if recovery_lock['failures'] >= TOKEN_RECOVERY_MAX_FAILURES:
                 recovery_lock['failures'] = 0
@@ -674,6 +888,11 @@ def create_settings_blueprint(manager, token_reader, mqtt_getter, logger=None,
 
         recovery_lock['failures'] = 0
         token = token_reader() if token_reader else None
+        if not token:
+            # Nothing to hand over: say so, or the app and the kiosk would
+            # read a success with no token as a wrong password.
+            return jsonify({'success': False, 'error': 'device_token_missing',
+                            'detail': DEVICE_TOKEN_MISSING_DETAIL}), 503
         log.info("Device token re-issued via hotspot-password verification")
         return jsonify({'success': True, 'device_token': token})
 

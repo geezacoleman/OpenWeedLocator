@@ -4,8 +4,7 @@ Field bug, owl-1 (2026-10-12): installed with owl_setup.sh --factory, so no
 ultralytics. Choosing AI saved algorithm=gog, the detector failed to load,
 and after a restart the OWL ran with no detection at all.
 
-That got an exhsv fallback in v3.25. Reversed 2026-11-20 (Guy, docs/HAILO.md
-§4): colour detection only finds green, so in a crop it sprays the crop. AI
+That got an exhsv fallback in v3.25. Reversed in v3.29: colour detection only finds green, so in a crop it sprays the crop. AI
 that can't run is now a spraying fault under on_error, loud everywhere:
 - gog/gog-hybrid that fails to load at startup -> ai_unavailable, no detector;
 - AI that stops mid-field -> retry (a Hailo), the model's CPU build, else ai_lost;
@@ -145,7 +144,7 @@ def test_state_carries_the_ai_capability_block(owl_factory, config_factory, inpu
 
 
 # ---------------------------------------------------------------------------
-# Mid-field: the Hailo stops (docs/HAILO.md §4)
+# Mid-field: the Hailo stops
 # ---------------------------------------------------------------------------
 
 class FlakyModel:

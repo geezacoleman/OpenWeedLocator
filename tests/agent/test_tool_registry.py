@@ -144,10 +144,9 @@ class TestTiers:
         assert ran == ['uptime']
         assert 'run_shell' in {s['name'] for s in reg.get_schemas()}
 
-    def test_both_dashboards_run_without_developer_mode(self):
+    def test_both_dashboards_run_without_developer_mode(self, networked_app):
         """A developer tool added later must not be callable from a dashboard."""
-        import controller.networked.networked as net_mod
-        assert net_mod.agent_engine.tool_registry.developer_mode is False
+        assert networked_app.engine.tool_registry.developer_mode is False
 
     def test_the_standalone_dashboard_runs_without_developer_mode(self, standalone_app):
         assert standalone_app.engine.tool_registry.developer_mode is False
@@ -393,7 +392,7 @@ class TestCommandsSent:
 class TestProtectedSections:
     def test_what_the_assistant_may_never_change(self):
         """Wiring, how the unit is reached, and what a fault does to the
-        nozzles (decided 2026-11-17). Adding to these lists is a decision,
+        nozzles. Adding to these lists is a decision,
         not a refactor: this test is the list."""
         from agent.tool_registry import PROTECTED_KEYS
         assert PROTECTED_SECTIONS == {'Relays', 'Controller', 'GPS',

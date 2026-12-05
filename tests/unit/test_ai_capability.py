@@ -50,7 +50,7 @@ class TestDetect:
 
     @pytest.mark.parametrize('arch,chip', [('HAILO8', 'hailo8'), ('HAILO8L', 'hailo8l')])
     def test_hailo8_and_8l_card_and_runtime(self, monkeypatch, tmp_path, arch, chip):
-        # Hailo-8 and Hailo-8L (AI Kit) both run AI (2026-11-20, docs/HAILO.md)
+        # Hailo-8 and Hailo-8L (AI Kit) both run AI
         runner, _ = _fake_env(monkeypatch, tmp_path, modules={'ultralytics', 'hailo_platform'},
                               dev_hailo=True,
                               identify_out=f'Identifying board\nDevice Architecture: {arch}\n')

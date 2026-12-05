@@ -1,0 +1,9 @@
+# Known vulnerabilities in the locked packages that are accepted, with the reason.
+# Read by tools/lock_audit.py (CI job lock-audit). Anything it finds that is
+# not listed here fails the job.
+#
+# One per line: the id pip-audit prints (GHSA-..., PYSEC-... or CVE-...), a
+# space, then why it is accepted. A line without a reason is an error.
+# Take a line out again once the lock has moved to a fixed version.
+#
+# GHSA-xxxx-xxxx-xxxx  example: only reachable through a feature the OWL does not use

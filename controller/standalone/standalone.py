@@ -36,8 +36,10 @@ from utils.shared_types import parse_switch
 from utils.paths import home_dir
 from utils.input_manager import get_rpi_version
 from utils.device_identity import get_device_serial, read_identity
+from utils import software_update
 from utils import support_bundle
 from utils import cloud_provision
+from utils import unit_policy
 from utils.ai_capability import algorithm_refusal
 from utils.directory_manager import (scan_sessions, stream_zip, is_session_id,
                                      read_session_locations,
@@ -57,6 +59,7 @@ from utils.network_manager import NetworkManager
 from controller.standalone.network_settings import NetworkSettingsManager
 from controller.standalone.settings_routes import (
     make_token_reader, check_device_token, create_settings_blueprint,
+    ensure_device_token, ssh_enabled,
 )
 try:
     from version import APP_CONTRACT_VERSION
@@ -185,7 +188,8 @@ class OWLDashboard:
             broker_port=self.config.getint('MQTT', 'broker_port', fallback=1883) if networked else 1883,
             client_id=f'owl_dashboard_{os.getpid()}',
             device_id=self.config.get('MQTT', 'device_id', fallback=None) if networked else None,
-            cloud_device_id=self.cloud_device_id if self.cloud_enable else None)
+            cloud_device_id=self.cloud_device_id if self.cloud_enable else None,
+            broker_password=self.config.get('MQTT', 'broker_password', fallback='').strip() if networked else None)
 
         try:
             self.mqtt_client.start()
@@ -203,13 +207,16 @@ class OWLDashboard:
             os.path.abspath(os.path.join(repo_root, 'config', 'lut_profiles')))
         self.lut_profile_manager.ensure_builtin_profiles()
 
-        # Device settings (R3): in-place network reconfig, passwords, power.
+        # Device settings: in-place network reconfig, passwords, power.
         # Mutating routes are guarded by CONTROLLER.ini [Security]
-        # device_token (minted at provisioning; absent on legacy units =
-        # headerless allow). nmcli runs through sudo -n, permitted by the
-        # 95-owl-device-settings sudoers file from controller/shared/setup.sh.
+        # device_token (minted at provisioning). A settings file with no
+        # token gets one here, so the guard is on for every unit; with no
+        # readable token the routes answer 403. nmcli runs through sudo -n,
+        # permitted by the 95-owl-device-settings sudoers file from
+        # controller/shared/setup.sh.
         self.controller_ini_path = str(
             home_dir('config', 'CONTROLLER.ini'))
+        ensure_device_token(self.controller_ini_path)
         self.token_reader = make_token_reader(self.controller_ini_path)
         nm = NetworkManager(runner=self._sudo_runner)
         self.network_settings = NetworkSettingsManager(nm)
@@ -225,13 +232,33 @@ class OWLDashboard:
                 nm.ensure_hotspot_radio_settings()
             except Exception as e:
                 self.logger.warning(f"Could not update hotspot radio settings: {e}")
+            # A factory unit is 2.4 GHz only: networks saved before 3.30 are
+            # pinned to that band (nothing happens on a self-built OWL)
+            try:
+                nm.pin_client_profiles_to_24ghz()
+            except Exception as e:
+                self.logger.warning(f"Could not pin Wi-Fi profiles to 2.4 GHz: {e}")
         # Software version for the app's Maintenance card (system_stats).
         # Computed once: the dashboard restarts after an update.
         self.version_info = self._read_version_info()
 
         self.setup_routes()
 
-        # Widget system (optional — does not block dashboard startup)
+        # The AI assistant and the widgets it makes are off unless the owner
+        # switched them on in CONTROLLER.ini ([Agent] enable = True), and never
+        # on a factory unit (utils/unit_policy.py). Off means not built: the
+        # routes answer 404 and the page loads none of the assistant's script.
+        self.widget_manager = None
+        self.agent_engine = None
+        self.agent_enabled = unit_policy.agent_enabled(self.config)
+        if self.agent_enabled:
+            self.start_agent()
+
+        self.logger.info("OWL Dashboard initialized")
+
+    def start_agent(self):
+        """Build the widget system and the agent engine. A failure here never
+        blocks the dashboard."""
         widgets_dir = str(home_dir('agent', 'widgets'))
         try:
             from agent.widget_manager import WidgetManager
@@ -240,7 +267,6 @@ class OWLDashboard:
             self.logger.warning(f"Widget system unavailable: {e}")
             self.widget_manager = None
 
-        # Agent engine (optional — does not block dashboard startup)
         try:
             from agent import ToolRegistry, AgentEngine
             registry = ToolRegistry(developer_mode=False)
@@ -259,8 +285,6 @@ class OWLDashboard:
         except Exception as e:
             self.logger.warning(f"Agent engine unavailable: {e}")
             self.agent_engine = None
-
-        self.logger.info("OWL Dashboard initialized")
 
     def get_owl_service_state(self):
         """Return the true systemd state of owl.service."""
@@ -457,7 +481,14 @@ class OWLDashboard:
         @self.app.route('/')
         def index():
             """Main dashboard page"""
-            return render_template('index.html')
+            return render_template('index.html', agent_enabled=getattr(self, 'agent_enabled', False),
+                                   agent_note=unit_policy.agent_off_note())
+
+        @self.app.before_request
+        def agent_switch():
+            """The assistant's routes do not exist where it is off."""
+            if not getattr(self, 'agent_enabled', False) and unit_policy.is_agent_route(request.path):
+                return jsonify({'success': False, 'error': 'not_found'}), 404
 
         @self.app.route('/api/owl/start', methods=['POST'])
         def start_owl():
@@ -478,8 +509,8 @@ class OWLDashboard:
             just touches the first-boot flag; the setup service restores
             the rest itself at startup.
 
-            Token-guarded (cross-repo review 2026-09-17, O-19): re-arming resets
-            the hotspot to the public setup password on the next boot.
+            Token-guarded: re-arming puts the hotspot back on this unit's
+            setup password on the next boot.
             """
             denied = self._check_device_token()
             if denied is not None:
@@ -1695,7 +1726,7 @@ class OWLDashboard:
 
         @self.app.route('/api/downloads/session/<path:session_id>', methods=['DELETE'])
         def api_downloads_delete_session(session_id):
-            """Delete a recording session directory (token-guarded since R3;
+            """Delete a recording session directory (token-guarded;
             legacy no-token devices still accept headerless deletes)."""
             denied = self._check_device_token()
             if denied is not None:
@@ -2037,7 +2068,7 @@ class OWLDashboard:
                 self.logger.error(f"Error setting AI model: {e}")
                 return jsonify({'success': False, 'error': str(e)}), 500
 
-        # ---- Models on this OWL (docs/HAILO.md §5; same paths as networked) ----
+        # ---- Models on this OWL (same paths as networked) ----
 
         @self.app.route('/api/models/upload', methods=['POST'])
         def upload_model_here():
@@ -2872,7 +2903,7 @@ class OWLDashboard:
                 return jsonify({'status': 'deleted'})
             return jsonify({'error': 'Session not found'}), 404
 
-        # Device-settings blueprint (R3): network reconfig, passwords, power.
+        # Device-settings blueprint: network reconfig, passwords, power.
         # getattr-guarded: some test fixtures build the dashboard via
         # __new__ + setup_routes() without running __init__.
         if getattr(self, 'network_settings', None) is not None:
@@ -3404,6 +3435,11 @@ class OWLDashboard:
             'usb_devices': [],
             'fan_status': {'is_rpi5': False, 'mode': 'unavailable', 'rpm': 0},
             'owl_running': False,
+            # SSH switch (3.30): True, False, or None where it cannot be told
+            'ssh_enabled': ssh_enabled(),
+            # Debian security updates that install at the next start (3.30,
+            # factory units; 0 on a self-built OWL)
+            'os_updates_pending': software_update.os_updates_status()['pending'],
             'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         }
 
@@ -3590,9 +3626,8 @@ class OWLDashboard:
                               capture_output=True, text=True, timeout=timeout)
 
     def _check_device_token(self):
-        """Return a 403 response when a device token exists and the request
-        lacks it; None when the request may proceed. Lazily tolerates test
-        fixtures built via __new__ without __init__ (no reader = legacy allow)."""
+        """Return a 403 response when the request lacks the device token, or
+        no token can be read; None when the request may proceed."""
         return check_device_token(getattr(self, 'token_reader', None))
 
     def _ntp_synchronized(self):

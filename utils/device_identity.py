@@ -45,7 +45,9 @@ from utils.paths import home_dir
 
 IDENTITY_DIR = Path(os.environ.get('OWL_IDENTITY_DIR', '/etc/owl-identity'))
 IDENTITY_TIERS = ('otp', 'disk', 'none')
-NOKTURA_SERIAL_RE = re.compile(r'^OWL-\d{4}-\d{6}$')
+# Two forms: the one Noktura issues (OWL-2026-000001) and the one on the unit's
+# rating label (OWL-7F3A-A001: last 4 of the CM5 serial, batch letter, number)
+NOKTURA_SERIAL_RE = re.compile(r'^OWL-(?:\d{4}-\d{6}|[0-9A-F]{4}-[A-Z]\d{3})$')
 CONTROLLER_INI = home_dir('config', 'CONTROLLER.ini')
 
 _cached = False
@@ -120,13 +122,13 @@ def _read_text(path):
 
 
 def _serial_from_cloud(controller_ini):
-    """OWL-YYYY-NNNNNN from [Cloud] device_id (owl-yyyy-nnnnnn), or ''.
+    """The unit's serial from [Cloud] device_id (the serial in lower case), or ''.
 
     The phone app finds a unit's Noktura serial by its key fingerprint
     (GET /api/v1/devices/by-fingerprint), so nobody has to write it onto the
     unit. Once the app has provisioned the cloud link, the site slug IS the
     lower-cased serial, so the unit can report it without a local file
-    (decided 2026-09-17: lookup first, owl_identity.sh --serial optional).
+    (lookup first, owl_identity.sh --serial optional).
     """
     config = configparser.ConfigParser()
     try:

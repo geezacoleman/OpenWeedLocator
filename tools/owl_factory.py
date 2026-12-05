@@ -3,7 +3,7 @@
 
     python tools/owl_factory.py check 192.168.1.60
     python tools/owl_factory.py provision 192.168.1.60
-    python tools/owl_factory.py claim-labels --csv codes.csv
+    python tools/owl_factory.py label OWL-7F3A-A001
 
 The tools themselves live in tools/factory/, which is git-ignored and not
 part of the public OpenWeedLocator repository. They are used to build OWLs

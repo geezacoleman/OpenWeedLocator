@@ -106,7 +106,7 @@ def test_date_level_zip_carries_session_metadata(tmp_path):
     assert any(n.endswith('session_metadata.json') for n in names)
 
 
-# --- Crops a farmer adds, and the light/soil rows (field round 2026-10-15) ---
+# --- Crops a farmer adds, and the light/soil rows ---
 
 def _collect(text=''):
     cfg = configparser.ConfigParser()

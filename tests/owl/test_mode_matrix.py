@@ -125,7 +125,7 @@ def test_recording_saves_images(owl_factory, config_factory, input_dir, tmp_path
 @pytest.mark.parametrize('controller,dash', [('none', 'standalone'), ('ute', 'none')])
 def test_boot_does_not_spray_until_switched_on(owl_factory, config_factory, input_dir,
                                                controller, dash):
-    """Decided 2026-10-10 (keep): with a dashboard, or a switch panel and no
+    """With a dashboard, or a switch panel and no
     dashboard, a unit never sprays at power-up whatever the config says."""
     instance = build(owl_factory, config_factory, input_dir, controller, dash)
     instance._update_state_once()

@@ -31,6 +31,7 @@ from utils.actuation import GEOMETRY_LIMITS, clamp_geometry
 from utils.shared_types import parse_switch
 from utils.paths import home_dir
 from utils.directory_manager import scan_sessions, collect_session_files, select_preview_images, is_session_id
+from utils import security_log
 from utils import software_update
 from utils import ai_capability, model_catalog
 from utils.model_archive import dir_sha256, extract_model_zip, file_sha256, replace_dir
@@ -63,17 +64,16 @@ RESTART_REQUIRED_KEYS = {
 # The set is exactly what the Noktura portal sends (apps/worker
 # command-publisher.ts and transfer-orchestrator.ts). v3.18.0 allowed only the
 # first four, so the portal's reboot/restart buttons, model deployment and the
-# automatic delete after a verified upload were silently dropped (cross-repo
-# review 2026-09-17, O-2; decided by Guy: allow all portal commands).
+# automatic delete after a verified upload were silently dropped.
 # ---------------------------------------------------------------------------
 CLOUD_ALLOWED_ACTIONS = frozenset({
     'list_data_sessions', 'transfer_session', 'delete_session', 'upload_previews',
     'update_software', 'download_model', 'set_model', 'reboot', 'restart_service',
-    # Hailo round (docs/HAILO.md §5): plain names only, checked by model_path_in
+    # Hailo models: plain names only, checked by model_path_in
     'set_run_on', 'delete_model', 'retry_hailo',
 })
 # fullmatch, not match: `$` also matches before a trailing newline, so
-# "v1.2.3\n" passed the old check (O-6).
+# "v1.2.3\n" passed the old check.
 CLOUD_RELEASE_TAG_RE = re.compile(r'v\d+\.\d+\.\d+')
 
 
@@ -97,7 +97,7 @@ def is_private_host(host):
     """True only for a literal private or loopback IP, or an mDNS `.local`
     name: a LAN controller that legitimately runs a self-signed certificate.
 
-    Deliberately NOT "any name without a dot" (O-8): urlparse leaves
+    Deliberately NOT "any name without a dot": urlparse leaves
     `https://16843009/` and `https://0x01010101/` as dotless names that the
     resolver turns into public addresses, and single-label names follow DNS
     search domains anywhere.
@@ -115,8 +115,8 @@ def ssl_context_for_url(url):
     """Verified TLS by default. Certificate checks are relaxed ONLY for
     private/LAN hosts (the in-cab controller's self-signed dashboard); any
     public host (Noktura storage, GitHub) is verified against the system CAs.
-    Design finding M4: presigned upload URLs and models used to be fetched
-    with verification off on every host."""
+    Presigned upload URLs and models used to be fetched with verification
+    off on every host."""
     ctx = ssl.create_default_context()
     if is_private_host(_url_host(url)):
         ctx.check_hostname = False
@@ -155,7 +155,6 @@ GPS_PUSH_SOURCES = ('phone', 'browser')
 # They must match Noktura's OwlStatePayload (apps/worker/src/mqtt/state-cache.ts);
 # upload_requests is the controller's own. A new local state field stays
 # local unless it is added here on purpose.
-# See docs/handover/CLOUD_DATA_BUDGET_HANDOVER-2026-10-08.md.
 # No position (2026-10-17): Noktura keeps no live OWL location, so gps_* never
 # leaves the unit in the cloud feed (Noktura BUG-126). Location reaches Noktura
 # only inside an uploaded session (photo EXIF and the track). The local state,
@@ -305,7 +304,7 @@ def cloud_storage_host(controller_ini=None):
 
 def cloud_command_urls(command):
     """Every URL a cloud command would make the unit fetch or upload to, in
-    the shapes Noktura actually sends (O-3: the old check read `part_urls` and
+    the shapes Noktura actually sends (the old check read `part_urls` and
     `uploads[]`, which nothing sends, so real uploads were never checked)."""
     urls = []
     action = command.get('action')
@@ -484,7 +483,8 @@ class OWLMQTTPublisher:
     Supports both standalone (localhost) and networked (central controller) modes
     """
 
-    def __init__(self, broker_host='localhost', broker_port=1883, client_id='owl_main', device_id=None, network_mode=None, static_ip=None):
+    def __init__(self, broker_host='localhost', broker_port=1883, client_id='owl_main', device_id=None, network_mode=None, static_ip=None,
+                 broker_password=None):
         self.broker_host = broker_host
         self.broker_port = broker_port
         self.client_id = client_id
@@ -613,6 +613,10 @@ class OWLMQTTPublisher:
             'networked_mode': self.networked_mode,
             'broker_host': broker_host,
             'static_ip': static_ip or '',
+            # This OWL logs in to the rig's broker (it was given a login when
+            # it joined). The controller screen uses it to tell an OWL that
+            # needs a login from one that is switched off.
+            'broker_login': bool(broker_password) and self.networked_mode,
             # Algorithm state. 'algorithm' is the detector actually running;
             # algorithm_pending is a requested switch the OWL has not loaded
             # yet; algorithm_error is why the last load failed (None = fine,
@@ -743,6 +747,7 @@ class OWLMQTTPublisher:
             'capture': None,
             # Connectivity (_connectivity_loop): None = not checked / unknown
             'clock_synced': None,
+            'os_updates_pending': 0,
             'internet_ok': None,
             # Data sessions and transfer state
             'data_sessions': [],
@@ -790,6 +795,12 @@ class OWLMQTTPublisher:
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.client.on_disconnect = self._on_disconnect
+        # Rig broker login (3.30): this OWL's device id and the password it
+        # was given when it joined the rig ([MQTT] broker_password). Sent on
+        # every connect; a rig that does not ask for a login ignores it.
+        self._login_refusal_said = False
+        if broker_password and self.networked_mode:
+            self.client.username_pw_set(self.device_id, broker_password)
 
         # Enable paho's built-in auto-reconnect after initial connection is lost
         self.client.reconnect_delay_set(min_delay=1, max_delay=30)
@@ -1116,6 +1127,13 @@ class OWLMQTTPublisher:
             self.connected = False
             self.connection_attempts += 1
             self.logger.error(f"Failed to connect to MQTT broker: rc={rc}")
+            # 4 = wrong name or password, 5 = not allowed: the rig asks for a
+            # login and this OWL's was turned down. paho keeps trying; say why
+            # once, in words the owner can act on.
+            if rc in (4, 5) and not self._login_refusal_said:
+                self._login_refusal_said = True
+                self.logger.error("Rig login refused. Join the rig again with the OWL app.")
+                security_log.record('broker_login', 'refused', 'mqtt', broker=str(self.broker_host))
 
             if self.connection_attempts >= self.max_connection_attempts:
                 self.logger.error(f"Max connection attempts ({self.max_connection_attempts}) reached")
@@ -1163,6 +1181,7 @@ class OWLMQTTPublisher:
         if reason:
             action = command.get('action') if isinstance(command, dict) else None
             self.logger.warning(f"cloud command dropped ({reason}): {action!r}")
+            security_log.record('cloud_command', 'refused', 'cloud', action=str(action), reason=reason)
             return
         self.logger.info(f"Cloud command accepted: {command.get('action')}")
         self._handle_command(command)
@@ -2286,7 +2305,9 @@ class OWLMQTTPublisher:
         """
         import subprocess
 
-        ref = str(command.get('ref', 'main'))
+        # No ref = the newest release tag (3.30), as on the dashboard: a
+        # branch tip is whatever was pushed last
+        ref = str(command.get('ref') or software_update.DEFAULT_REF)
         request_id = str(command.get('request_id', ''))
         # Install AI: the same update, plus requirements-gog.txt. Set up
         # Hailo: that plus the Hailo runtime and a reboot.
@@ -2295,6 +2316,7 @@ class OWLMQTTPublisher:
 
         def _refuse(msg):
             self.logger.warning(f"update_software refused: {msg}")
+            security_log.record('update_start', 'refused', 'mqtt', ref=ref, reason=msg)
             with self.state_lock:
                 self.state['software_update'] = {
                     'request_id': request_id, 'status': 'error', 'ref': ref,
@@ -2348,6 +2370,7 @@ class OWLMQTTPublisher:
             software_update.launch(argv, subprocess.Popen)
             self.logger.warning(f"Software update launched: ref={ref} request_id={request_id} "
                                 f"with_ai={with_ai}")
+            security_log.record('update_start', 'ok', 'mqtt', ref=ref)
         except Exception as e:
             _refuse(f"failed to launch updater: {e}")
 
@@ -2535,8 +2558,7 @@ class OWLMQTTPublisher:
             self._set_awb_calibration(status='error', error=str(e))
 
     def _model_download_files(self, command):
-        """The files of a download_model command: the multi-file form
-        (docs/HAILO.md §5) or the single-file form every older sender uses."""
+        """The files of a download_model command: the multi-file form or the single-file form every older sender uses."""
         files = command.get('files')
         if isinstance(files, list) and files:
             return [f for f in files if isinstance(f, dict)]
@@ -3199,7 +3221,7 @@ class OWLMQTTPublisher:
         import ssl
 
         # Verified unless the host is a LAN controller (self-signed): a POST to a
-        # public host used to skip verification entirely (O-9).
+        # public host used to skip verification entirely.
         ssl_ctx = ssl_context_for_url(upload_url)
 
         if method == 'PUT':
@@ -3663,7 +3685,7 @@ class OWLMQTTPublisher:
     def _ai_block(self):
         """The 'ai' state block: what this unit can run (ai_capability,
         computed once) plus how AI is doing, the space models use and the
-        models themselves (docs/HAILO.md §5). Changes rarely, so it is a cloud
+        models themselves. Changes rarely, so it is a cloud
         field; fps and ms per frame are top-level and stay local."""
         caps = self._ai_caps if isinstance(self._ai_caps, dict) else {}
         ai = dict(caps)
@@ -3812,9 +3834,13 @@ class OWLMQTTPublisher:
                         or self._cloud_policy.get('portal_host'))
                 synced = clock_synced()
                 reachable = internet_reachable(host) if host else None
+                # Operating system security updates waiting for the next start
+                # (3.30, units sold by Noktura; 0 everywhere else)
+                os_pending = software_update.os_updates_status()['pending']
                 with self.state_lock:
                     self.state['clock_synced'] = synced
                     self.state['internet_ok'] = reachable
+                    self.state['os_updates_pending'] = os_pending
             except Exception as e:
                 self.logger.debug(f"connectivity check failed: {e}")
             for _ in range(CONNECTIVITY_INTERVAL_S):
@@ -4268,7 +4294,7 @@ class DashMQTTSubscriber:
     """
 
     def __init__(self, broker_host='localhost', broker_port=1883, client_id='owl_dashboard', device_id=None,
-                 cloud_device_id=None):
+                 cloud_device_id=None, broker_password=None):
         self.broker_host = broker_host
         self.broker_port = broker_port
         self.client_id = client_id
@@ -4342,6 +4368,9 @@ class DashMQTTSubscriber:
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.client.on_disconnect = self._on_disconnect
+        # On a rig this dashboard reads the rig's broker, with the OWL's login
+        if broker_password and device_id and self.networked_mode:
+            self.client.username_pw_set(device_id, broker_password)
 
         self.connected = False
 

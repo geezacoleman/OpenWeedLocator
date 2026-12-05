@@ -1,4 +1,4 @@
-"""Unit tests for controller/standalone/settings_routes.py (R3).
+"""Unit tests for controller/standalone/settings_routes.py.
 
 Token semantics matrix, network routes, password routes (with the
 never-log-the-password guarantee), and the MQTT-first power paths.
@@ -79,6 +79,13 @@ GIT_INFO = {'branch': 'main', 'commit': 'abc1234'}
 def build_client(mgr, tmp_path, token=None, network_mode='standalone',
                  mqtt=None, owl_active=False, runner=None, internet=None,
                  popen=None, update_state=None, process_started_at=None):
+    """token=None: the unit has a token and the client sends it on every
+    request, as the paired app does. token='...': the unit has that token and
+    the client sends nothing the test does not add (the guard under test).
+    token=False: a settings file with no token in it."""
+    paired = token is None
+    if paired:
+        token = PAIRED_TOKEN
     ini = tmp_path / 'CONTROLLER.ini'
     lines = ['[Network]', f'mode = {network_mode}']
     if token:
@@ -108,9 +115,13 @@ def build_client(mgr, tmp_path, token=None, network_mode='standalone',
         git_info_getter=lambda: dict(GIT_INFO),
     )
     app.register_blueprint(bp)
-    return app.test_client()
+    client = app.test_client()
+    if paired:
+        client.environ_base['HTTP_X_DEVICE_TOKEN'] = PAIRED_TOKEN
+    return client
 
 
+PAIRED_TOKEN = 'paired-app-token'
 TOKEN = 'test-device-token-12345'
 HEADERS = {'X-Device-Token': TOKEN}
 
@@ -124,6 +135,8 @@ MUTATING_ROUTES = [
     ('/api/system/shutdown', {}),
     ('/api/system/reboot', {}),
     ('/api/settings/update/start', {}),
+    ('/api/settings/ssh', {'enabled': False}),
+    ('/api/settings/erase', {'confirm': 'erase'}),
 ]
 
 
@@ -148,10 +161,32 @@ class TestTokenMatrix:
                                headers=HEADERS)
         assert response.status_code == 200
 
-    def test_legacy_device_without_token_allows_headerless(self, mgr, tmp_path):
-        client = build_client(mgr, tmp_path, token=None)
-        response = client.post('/api/settings/network/cancel', json={})
-        assert response.status_code == 200
+    @pytest.mark.parametrize('route,payload', MUTATING_ROUTES)
+    @pytest.mark.parametrize('headers', [{}, HEADERS, {'X-Device-Token': ''}])
+    def test_a_unit_with_no_token_refuses(self, mgr, tmp_path, route, payload, headers):
+        """3.30: no token used to mean no guard. Now nothing gets through,
+        whatever the caller sends, and the answer says why."""
+        client = build_client(mgr, tmp_path, token=False)
+        response = client.post(route, json=payload, headers=headers)
+        assert response.status_code == 403
+        assert response.get_json()['error'] == 'device_token_missing'
+        assert 'Restart' in response.get_json()['detail']
+
+    @pytest.mark.parametrize('route,payload', MUTATING_ROUTES)
+    def test_an_unreadable_settings_file_refuses(self, mgr, tmp_path, route, payload):
+        client = build_client(mgr, tmp_path, token=TOKEN)
+        (tmp_path / 'CONTROLLER.ini').unlink()
+        response = client.post(route, json=payload, headers=HEADERS)
+        assert response.status_code == 403
+        assert response.get_json()['error'] == 'device_token_missing'
+
+    def test_a_token_that_only_matches_in_part_is_refused(self, mgr, tmp_path):
+        client = build_client(mgr, tmp_path, token=TOKEN)
+        for wrong in (TOKEN[:-1], TOKEN + 'x', TOKEN.upper(), 'tøken'):
+            response = client.post('/api/settings/network/cancel', json={},
+                                   headers={'X-Device-Token': wrong})
+            assert response.status_code == 403, wrong
+            assert response.get_json().get('error') != 'device_token_missing'
 
     def test_get_routes_never_403(self, mgr, tmp_path):
         client = build_client(mgr, tmp_path, token=TOKEN)
@@ -488,8 +523,9 @@ class TestTokenRecovery:
         assert response.status_code == 400
 
     def test_shared_setup_psk_proves_nothing(self, mgr, tmp_path):
-        # wifi/controller-mode units keep 'owl-setup', and the Wi-Fi
-        # fallback raises their hotspot wherever they lose their network
+        # Units finished in Wi-Fi or controller mode before 3.30 keep the
+        # password every unit shared, and the Wi-Fi fallback raises their
+        # hotspot wherever they lose their network
         client = self._client(mgr, tmp_path, psk='owl-setup')
         response = client.post('/api/settings/token',
                                json={'hotspot_password': 'owl-setup'})
@@ -503,12 +539,22 @@ class TestTokenRecovery:
                                json={'hotspot_password': self.PSK})
         assert response.status_code == 503
 
-    def test_legacy_device_returns_null_token(self, mgr, tmp_path):
-        client = self._client(mgr, tmp_path, token=None)
+    def test_a_unit_with_no_token_says_so(self, mgr, tmp_path):
+        # 3.30: a correct password used to get {'device_token': None} here,
+        # which the app read as a wrong password
+        client = self._client(mgr, tmp_path, token=False)
         response = client.post('/api/settings/token',
                                json={'hotspot_password': self.PSK})
-        assert response.status_code == 200
-        assert response.get_json()['device_token'] is None
+        assert response.status_code == 503
+        assert response.get_json()['error'] == 'device_token_missing'
+        assert 'device_token' not in response.get_json()
+
+    def test_a_unit_with_no_token_still_checks_the_password_first(self, mgr, tmp_path):
+        client = self._client(mgr, tmp_path, token=False)
+        response = client.post('/api/settings/token',
+                               json={'hotspot_password': 'nope-nope-1'})
+        assert response.status_code == 403
+        assert response.get_json().get('error') != 'device_token_missing'
 
     def test_lockout_after_repeated_failures(self, mgr, tmp_path):
         client = self._client(mgr, tmp_path)
@@ -533,11 +579,37 @@ class TestTokenRecovery:
                                    json={'hotspot_password': 'wrong-000'})
             assert response.status_code == 403
 
+    def test_old_mistakes_are_forgotten(self, mgr, tmp_path, monkeypatch):
+        """Four wrong tries, then one typo long afterwards, is not five in a
+        row: pairing stays open."""
+        import controller.standalone.settings_routes as routes
+        clock = [1000.0]
+        monkeypatch.setattr(routes.time, 'time', lambda: clock[0])
+        client = self._client(mgr, tmp_path)
+        for _ in range(4):
+            client.post('/api/settings/token', json={'hotspot_password': 'wrong-000'})
+        clock[0] += routes.TOKEN_RECOVERY_FORGET_S + 1
+        assert client.post('/api/settings/token',
+                           json={'hotspot_password': 'wrong-000'}).status_code == 403
+        assert client.post('/api/settings/token',
+                           json={'hotspot_password': self.PSK}).status_code == 200
+
+    def test_wrong_tries_close_together_still_lock(self, mgr, tmp_path, monkeypatch):
+        import controller.standalone.settings_routes as routes
+        clock = [1000.0]
+        monkeypatch.setattr(routes.time, 'time', lambda: clock[0])
+        client = self._client(mgr, tmp_path)
+        for _ in range(5):
+            clock[0] += 60
+            client.post('/api/settings/token', json={'hotspot_password': 'wrong-000'})
+        assert client.post('/api/settings/token',
+                           json={'hotspot_password': self.PSK}).status_code == 429
+
 
 @pytest.mark.unit
 class TestStandaloneTokenGuards:
     """The two guards living in standalone.py itself (not the blueprint):
-    /api/owl/restart and the R3 token retrofit on downloads DELETE."""
+    /api/owl/restart and the token on downloads DELETE."""
 
     def test_restart_route_403_without_token(self, standalone_test_client):
         client, dashboard, tmp_dir = standalone_test_client
@@ -557,15 +629,350 @@ class TestStandaloneTokenGuards:
         argv = mock_popen.call_args[0][0]
         assert argv == ['sudo', '/usr/bin/systemctl', 'restart', 'owl.service']
 
-    def test_restart_route_legacy_headerless(self, standalone_test_client):
+    def test_restart_route_refused_on_a_unit_with_no_token(self, standalone_test_client):
         client, dashboard, tmp_dir = standalone_test_client
         dashboard.token_reader = lambda: None
-        with patch('subprocess.Popen'):
-            response = client.post('/api/owl/restart')
-        assert response.status_code == 200
+        with patch('subprocess.Popen') as mock_popen:
+            response = client.post('/api/owl/restart', headers=HEADERS)
+        assert response.status_code == 403
+        assert response.get_json()['error'] == 'device_token_missing'
+        mock_popen.assert_not_called()
 
     def test_downloads_delete_403_without_token(self, standalone_test_client):
         client, dashboard, tmp_dir = standalone_test_client
         dashboard.token_reader = lambda: TOKEN
         response = client.delete('/api/downloads/session/20260101')
         assert response.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# 3.30: security event log, SSH switch, erase everything
+# ---------------------------------------------------------------------------
+
+from controller.standalone import settings_routes
+from utils import security_log
+
+HELPERS_INSTALLED = patch('controller.standalone.settings_routes.os.path.exists', return_value=True)
+HELPERS_MISSING = patch('controller.standalone.settings_routes.os.path.exists', return_value=False)
+
+
+@pytest.fixture
+def events(tmp_path, monkeypatch):
+    """The security log in a directory of its own; returns a reader."""
+    monkeypatch.setenv('OWL_HOME', str(tmp_path / 'owl_home'))
+    security_log._recent.clear()
+    return lambda: [(e['event'], e['outcome']) for e in security_log.latest()]
+
+
+def helper(returncode=0, stderr=''):
+    return MagicMock(return_value=MagicMock(returncode=returncode, stdout='', stderr=stderr))
+
+
+class TestSecurityLog:
+    def test_a_wrong_token_is_written_down_once(self, mgr, tmp_path, events):
+        client = build_client(mgr, tmp_path, token=TOKEN)
+        response = client.post('/api/settings/ssh', json={'enabled': False},
+                               headers={'X-Device-Token': 'not-the-token'})
+        assert response.status_code == 403
+        assert events() == [('device_token', 'refused')], \
+            'the guard writes it; the route table must not write it again'
+        entry = security_log.latest()[0]
+        assert entry['reason'] == 'wrong' and entry['route'] == '/api/settings/ssh'
+        assert 'not-the-token' not in str(entry) and TOKEN not in str(entry)
+
+    def test_a_missing_token_says_missing(self, mgr, tmp_path, events):
+        client = build_client(mgr, tmp_path, token=TOKEN)
+        client.post('/api/settings/erase', json={'confirm': 'erase'})
+        assert security_log.latest()[0]['reason'] == 'missing'
+
+    def test_a_unit_with_no_token_says_so(self, mgr, tmp_path, events):
+        client = build_client(mgr, tmp_path, token=False)
+        client.post('/api/system/reboot', headers=HEADERS)
+        assert security_log.latest()[0]['reason'] == 'no_token_on_unit'
+
+    def test_a_password_change_is_an_event_without_the_password(self, mgr, tmp_path, events):
+        client = build_client(mgr, tmp_path)
+        assert client.post('/api/settings/password/hotspot',
+                           json={'password': 'newhotspot1'}).status_code == 202
+        assert events() == [('password_change', 'ok')]
+        assert security_log.latest()[0]['which'] == 'hotspot'
+        raw = ''.join(path.read_text() for path in security_log.log_files())
+        assert 'newhotspot1' not in raw
+
+    def test_a_refused_change_is_an_event_too(self, mgr, tmp_path, events):
+        client = build_client(mgr, tmp_path)
+        assert client.post('/api/settings/password/hotspot', json={'password': 'short'}).status_code == 400
+        assert events() == [('password_change', 'failed')]
+
+    def test_ordinary_requests_write_nothing(self, mgr, tmp_path, events):
+        client = build_client(mgr, tmp_path)
+        client.get('/api/settings/network/status')
+        client.get('/api/settings/update/status')
+        assert events() == []
+
+    def test_the_app_reads_the_log_with_its_token(self, mgr, tmp_path, events):
+        client = build_client(mgr, tmp_path, token=TOKEN)
+        security_log.record('ssh_switch', 'ok', 'dashboard', state='off')
+        security_log.record('erase', 'ok', 'system')
+        assert client.get('/api/settings/security-log').status_code == 403
+        response = client.get('/api/settings/security-log', headers=HEADERS)
+        assert response.status_code == 200
+        body = response.get_json()
+        assert body['success'] is True
+        # The refusal just above is in the log as well
+        assert [e['event'] for e in body['entries']] == ['ssh_switch', 'erase', 'device_token']
+        only = client.get('/api/settings/security-log?limit=1', headers=HEADERS).get_json()['entries']
+        assert [e['event'] for e in only] == ['device_token']
+
+    def test_a_log_that_cannot_be_written_does_not_break_the_route(self, mgr, tmp_path, monkeypatch):
+        blocker = tmp_path / 'not_a_directory'
+        blocker.write_text('x')
+        monkeypatch.setenv('OWL_HOME', str(blocker))
+        client = build_client(mgr, tmp_path)
+        assert client.post('/api/settings/password/hotspot',
+                           json={'password': 'newhotspot1'}).status_code == 202
+
+
+class TestSshSwitch:
+    @pytest.mark.parametrize('enabled, word', [(False, 'off'), (True, 'on')])
+    def test_it_runs_the_root_helper_with_one_fixed_word(self, mgr, tmp_path, events, enabled, word):
+        runner = helper()
+        client = build_client(mgr, tmp_path, runner=runner)
+        with HELPERS_INSTALLED:
+            response = client.post('/api/settings/ssh', json={'enabled': enabled})
+        assert response.status_code == 200
+        assert response.get_json() == {'success': True, 'ssh_enabled': enabled}
+        assert runner.call_args[0][0] == ['/usr/bin/sudo', '-n', '/usr/local/sbin/owl-ssh-switch', word]
+        assert events() == [('ssh_switch', 'ok')]
+        assert security_log.latest()[0]['state'] == word
+
+    @pytest.mark.parametrize('body', [{}, {'enabled': 'off'}, {'enabled': 0}, {'enabled': None},
+                                      {'enabled': 'off; reboot'}])
+    def test_anything_but_true_or_false_is_refused(self, mgr, tmp_path, body):
+        runner = helper()
+        client = build_client(mgr, tmp_path, runner=runner)
+        with HELPERS_INSTALLED:
+            assert client.post('/api/settings/ssh', json=body).status_code == 400
+        runner.assert_not_called()
+
+    def test_a_unit_without_the_helper_says_how_to_install_it(self, mgr, tmp_path):
+        """A unit that reached 3.30 by an update has no root-side helpers
+        until the owner runs the script once."""
+        runner = helper()
+        client = build_client(mgr, tmp_path, runner=runner)
+        with HELPERS_MISSING:
+            response = client.post('/api/settings/ssh', json={'enabled': False})
+        assert response.status_code == 503
+        assert 'ce_hardening_setup.sh' in response.get_json()['error']
+        runner.assert_not_called()
+
+    def test_a_helper_that_fails_is_reported_not_claimed(self, mgr, tmp_path, events):
+        client = build_client(mgr, tmp_path,
+                              runner=helper(returncode=1, stderr='Unit ssh.service not found'))
+        with HELPERS_INSTALLED:
+            response = client.post('/api/settings/ssh', json={'enabled': False})
+        assert response.status_code == 500
+        assert events() == [('ssh_switch', 'failed')]
+
+    def test_the_state_is_read_from_what_starts_at_boot(self, tmp_path, monkeypatch):
+        unit_links = (str(tmp_path / 'multi-user.target.wants' / 'ssh.service'),
+                      str(tmp_path / 'sockets.target.wants' / 'ssh.socket'))
+        monkeypatch.setattr(settings_routes, 'SSH_ENABLED_LINKS', unit_links)
+        monkeypatch.setattr(settings_routes.os.path, 'isdir', lambda path: True)
+        monkeypatch.setattr(settings_routes.os.path, 'islink', lambda path: False)
+        assert settings_routes.ssh_enabled() is False
+        monkeypatch.setattr(settings_routes.os.path, 'islink', lambda path: path == unit_links[1])
+        assert settings_routes.ssh_enabled() is True
+
+    def test_the_state_is_unknown_off_a_unit(self, monkeypatch):
+        monkeypatch.setattr(settings_routes.os.path, 'isdir', lambda path: False)
+        assert settings_routes.ssh_enabled() is None
+
+
+class TestEraseEverything:
+    def test_it_asks_the_root_helper_and_says_the_unit_restarts(self, mgr, tmp_path, events):
+        runner = helper()
+        client = build_client(mgr, tmp_path, runner=runner)
+        with HELPERS_INSTALLED:
+            response = client.post('/api/settings/erase', json={'confirm': 'erase'})
+        assert response.status_code == 202
+        # armed: the unit has the first-setup service, so it comes back in setup
+        assert response.get_json() == {'success': True, 'restarting_in_s': 3, 'armed': True}
+        assert runner.call_args[0][0] == ['/usr/bin/sudo', '-n', '/usr/local/sbin/owl-erase', 'request']
+        assert events() == [('erase', 'ok')]
+
+    @pytest.mark.parametrize('body', [{}, {'confirm': ''}, {'confirm': 'yes'}, {'confirm': True},
+                                      {'confirm': 'erase everything'}, {'confirmed': 'erase'}])
+    def test_nothing_happens_without_the_typed_word(self, mgr, tmp_path, body):
+        runner = helper()
+        client = build_client(mgr, tmp_path, runner=runner)
+        with HELPERS_INSTALLED:
+            response = client.post('/api/settings/erase', json=body)
+        assert response.status_code == 400
+        assert response.get_json()['code'] == 'confirm_needed'
+        runner.assert_not_called()
+
+    @pytest.mark.parametrize('typed', ['erase', 'Erase', ' ERASE '])
+    def test_the_word_is_not_fussy_about_case_or_spaces(self, mgr, tmp_path, typed):
+        """A phone keyboard capitalises the first letter."""
+        client = build_client(mgr, tmp_path, runner=helper())
+        with HELPERS_INSTALLED:
+            assert client.post('/api/settings/erase', json={'confirm': typed}).status_code == 202
+
+    def test_a_unit_that_could_not_be_reached_afterwards_is_not_erased(self, mgr, tmp_path, events):
+        """The helper refuses (exit 3) when there is no setup hotspot and no
+        cable: the answer says what to do, and that nothing changed."""
+        client = build_client(mgr, tmp_path, runner=helper(returncode=3, stderr='no_way_back'))
+        with HELPERS_INSTALLED:
+            response = client.post('/api/settings/erase', json={'confirm': 'erase'})
+        assert response.status_code == 409
+        body = response.get_json()
+        assert body['code'] == 'no_way_back'
+        assert body['error'] == 'No hotspot and no cable. Connect a cable, try again'
+        assert events() == [('erase', 'refused')]
+
+    def test_a_helper_that_fails_changes_nothing_and_says_so(self, mgr, tmp_path):
+        client = build_client(mgr, tmp_path,
+                              runner=helper(returncode=1, stderr='could not leave the erase marker'))
+        with HELPERS_INSTALLED:
+            response = client.post('/api/settings/erase', json={'confirm': 'erase'})
+        assert response.status_code == 500
+        assert response.get_json()['code'] == 'erase_failed'
+
+    def test_a_unit_without_the_helper_says_how_to_install_it(self, mgr, tmp_path):
+        runner = helper()
+        client = build_client(mgr, tmp_path, runner=runner)
+        with HELPERS_MISSING:
+            response = client.post('/api/settings/erase', json={'confirm': 'erase'})
+        assert response.status_code == 503
+        assert 'ce_hardening_setup.sh' in response.get_json()['error']
+        runner.assert_not_called()
+
+    def test_it_needs_the_device_token(self, mgr, tmp_path):
+        runner = helper()
+        client = build_client(mgr, tmp_path, token=TOKEN, runner=runner)
+        with HELPERS_INSTALLED:
+            assert client.post('/api/settings/erase', json={'confirm': 'erase'}).status_code == 403
+        runner.assert_not_called()
+
+
+class TestOsUpdateRoutes:
+    """3.30: the app shows what installs at the next start and offers
+    "Not next time" once."""
+
+    @pytest.fixture
+    def waiting(self, tmp_path, monkeypatch):
+        state = tmp_path / 'os-updates.json'
+        monkeypatch.setattr(settings_routes.software_update, 'OS_UPDATES_STATE', str(state))
+        return state
+
+    def test_a_self_built_owl_says_there_is_nothing(self, mgr, tmp_path, waiting):
+        client = build_client(mgr, tmp_path, token=TOKEN)
+        body = client.get('/api/settings/os-updates').get_json()
+        assert body == {'success': True, 'available': False, 'pending': 0,
+                        'can_postpone': False, 'skip_next': False}
+
+    def test_the_count_is_readable_without_a_token(self, mgr, tmp_path, waiting):
+        """Like the software version: it is shown before the app has paired."""
+        waiting.write_text('{"pending": 4, "can_postpone": true}')
+        client = build_client(mgr, tmp_path, token=TOKEN)
+        body = client.get('/api/settings/os-updates').get_json()
+        assert body['pending'] == 4 and body['can_postpone'] is True
+
+    def test_postponing_needs_the_token_and_writes_the_skip_file(self, mgr, tmp_path, waiting, events):
+        waiting.write_text('{"pending": 4, "can_postpone": true}')
+        client = build_client(mgr, tmp_path, token=TOKEN)
+        assert client.post('/api/settings/os-updates/postpone').status_code == 403
+        assert not (tmp_path / '.os_update_skip').exists()
+        response = client.post('/api/settings/os-updates/postpone', headers=HEADERS)
+        assert response.status_code == 200
+        assert response.get_json()['skip_next'] is True
+        assert (tmp_path / '.os_update_skip').is_file(), 'beside the update status file'
+        assert ('os_update_postpone', 'ok') in events()
+
+    def test_a_second_postponement_is_refused_with_the_reason(self, mgr, tmp_path, waiting):
+        waiting.write_text('{"pending": 4, "can_postpone": false}')
+        client = build_client(mgr, tmp_path)
+        response = client.post('/api/settings/os-updates/postpone')
+        assert response.status_code == 409
+        body = response.get_json()
+        assert body['code'] == 'cannot_postpone'
+        assert body['error'] == 'Nothing to postpone'
+
+
+class TestUpdateNotes:
+    """3.30: what an update would install, shown by the app before the
+    owner confirms. Read-only, but behind the pairing like the rest of the
+    maintenance routes."""
+
+    TARGET = {'ref': 'v3.31.0', 'version': '3.31.0', 'notes': 'Faster start.', 'security': '- A fix'}
+
+    def test_the_latest_release_by_default(self, tmp_path):
+        client = build_client(MagicMock(), tmp_path, token='tok')
+        with patch('utils.software_update.update_target', return_value=dict(self.TARGET)) as target:
+            resp = client.get('/api/settings/update/notes', headers={'X-Device-Token': 'tok'})
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['success'] is True
+        assert (data['ref'], data['version']) == ('v3.31.0', '3.31.0')
+        assert (data['notes'], data['security']) == ('Faster start.', '- A fix')
+        assert 'installed' in data
+        assert target.call_args[0][0] == 'latest'
+
+    def test_a_named_ref(self, tmp_path):
+        client = build_client(MagicMock(), tmp_path, token='tok')
+        with patch('utils.software_update.update_target', return_value=dict(self.TARGET)) as target:
+            client.get('/api/settings/update/notes?ref=field-test', headers={'X-Device-Token': 'tok'})
+        assert target.call_args[0][0] == 'field-test'
+
+    @pytest.mark.parametrize('ref', ['../../etc/passwd', 'a b', '-rf', 'x;reboot'])
+    def test_a_bad_ref_never_reaches_git(self, tmp_path, ref):
+        client = build_client(MagicMock(), tmp_path, token='tok')
+        with patch('utils.software_update.update_target') as target:
+            resp = client.get('/api/settings/update/notes', query_string={'ref': ref},
+                              headers={'X-Device-Token': 'tok'})
+        assert resp.status_code == 400
+        assert resp.get_json()['code'] == 'invalid_ref'
+        target.assert_not_called()
+
+    def test_a_release_that_cannot_be_found_says_so(self, tmp_path):
+        """Offline with nothing fetched, or a ref that does not exist: the
+        app can still offer the update, just without notes."""
+        client = build_client(MagicMock(), tmp_path, token='tok')
+        with patch('utils.software_update.update_target', return_value=None):
+            resp = client.get('/api/settings/update/notes', headers={'X-Device-Token': 'tok'})
+        assert resp.status_code == 404
+        data = resp.get_json()
+        assert data['code'] == 'not_found'
+        assert data['error'] == 'Release not found. Check the OWL is online'
+
+    def test_it_needs_the_pairing(self, tmp_path):
+        client = build_client(MagicMock(), tmp_path, token='tok')
+        with patch('utils.software_update.update_target') as target:
+            assert client.get('/api/settings/update/notes').status_code == 403
+            assert client.get('/api/settings/update/notes',
+                              headers={'X-Device-Token': 'wrong'}).status_code == 403
+        target.assert_not_called()
+
+    def test_reading_the_notes_changes_nothing(self, tmp_path):
+        """It is a GET: it must not start an update or write a status file."""
+        popen = MagicMock()
+        client = build_client(MagicMock(), tmp_path, token='tok', popen=popen)
+        with patch('utils.software_update.update_target', return_value=dict(self.TARGET)):
+            client.get('/api/settings/update/notes', headers={'X-Device-Token': 'tok'})
+        popen.assert_not_called()
+        assert not (tmp_path / '.update_status.json').exists()
+
+
+class TestEraseDuringAnUpdate:
+
+    def test_erase_is_refused_while_an_update_is_part_way(self, mgr, tmp_path, events):
+        """The helper refuses (exit 4): a roll-back would undo the erase."""
+        client = build_client(mgr, tmp_path, runner=helper(returncode=4, stderr='update_in_progress'))
+        with HELPERS_INSTALLED:
+            response = client.post('/api/settings/erase', json={'confirm': 'erase'})
+        assert response.status_code == 409
+        body = response.get_json()
+        assert body['code'] == 'update_in_progress'
+        assert body['error'] == 'Update in progress, try again later'
+        assert events() == [('erase', 'refused')]

@@ -1,6 +1,5 @@
-"""Fixes from the cross-repo review of 2026-09-17
-(Noktura/docs/owl/OWL_CLAIM_MVP_REVIEW-2026-09-17.md). Each test names the
-finding it guards. Where a script can run on a dev machine (bash + python3),
+"""The identity, claim and cloud-link path between the OWL, the phone app
+and Noktura: each test names the fault it guards against. Where a script can run on a dev machine (bash + python3),
 the test RUNS the generated code instead of string-matching it: the v3.18.0
 helper tests only checked text, which is how a root escalation shipped.
 """
@@ -34,7 +33,7 @@ def posix(path):
 
 
 # ---------------------------------------------------------------------------
-# O-1 / O-7 / O-14 / O-16: the generated root helper
+# The generated root helper
 # ---------------------------------------------------------------------------
 
 def render_cloud_helper(tmp_path, script_copy, owl_dir, user='owl'):
@@ -90,9 +89,9 @@ class TestGeneratedCloudHelper:
         helper, _, owl_dir = rig
         text = helper.read_text()
         assert subprocess.run([BASH, '-n', posix(helper)], capture_output=True).returncode == 0
-        # O-1: nothing the owl user can edit is executed as root
+        # Nothing the owl user can edit is executed as root
         assert f'{posix(owl_dir)}/owl_cloud_provision.sh' not in text
-        # O-7: `exec` would replace the shell and skip the EXIT trap
+        # `exec` would replace the shell and skip the EXIT trap
         assert not re.search(r'^\s*exec\s', text, re.M)
 
     def test_runs_the_copy_as_the_install_user_and_removes_the_password_file(self, rig):
@@ -101,18 +100,18 @@ class TestGeneratedCloudHelper:
         assert result.returncode == 0, result.stderr
         seen = json.loads(record.read_text())
         assert seen['password'] == 'p' * 32
-        assert seen['owl_user'] == 'owl'                   # O-16, not SUDO_USER=root
+        assert seen['owl_user'] == 'owl'                   # not SUDO_USER=root
         assert seen['repo'] == posix(owl_dir)
         assert seen['args'][seen['args'].index('--storage-host') + 1] == 'hel1.your-objectstorage.com'
         assert '--system-ca' in seen['args']
         assert 'p' * 32 not in ' '.join(seen['args'])     # password never in argv
-        assert not Path(seen['pwfile']).exists()           # O-7: trap ran
+        assert not Path(seen['pwfile']).exists()           # the trap ran
 
     @pytest.mark.parametrize('bad', [
         {**GOOD, 'broker_port': 70000}, {**GOOD, 'broker_port': 0},
     ])
     def test_bad_port_is_refused_not_replaced_with_8883(self, rig, bad):
-        # O-14: the helper used to fall back to 8883 silently. Bypass the
+        # The helper used to fall back to 8883 silently. Bypass the
         # Python validator to hit the helper's own check.
         helper, record, _ = rig
         stdin = json.dumps({k: bad[k] for k in ('broker_host', 'broker_port', 'device_id',
@@ -141,7 +140,7 @@ class TestGeneratedCloudHelper:
 
 
 # ---------------------------------------------------------------------------
-# O-17 + O-10: setup.sh keeps [Cloud]/[Security] and gives every unit a token
+# setup.sh keeps [Cloud]/[Security] and gives every unit a token
 # ---------------------------------------------------------------------------
 
 @needs_bash
@@ -188,7 +187,7 @@ class TestSetupShPreservesCloudAndToken:
 
 
 # ---------------------------------------------------------------------------
-# O-4 + storage_host: owl_cloud_provision.sh
+# owl_cloud_provision.sh: command topic and storage_host
 # ---------------------------------------------------------------------------
 
 class TestProvisionScript:
@@ -255,7 +254,7 @@ class TestSerialFromCloud:
 
 
 # ---------------------------------------------------------------------------
-# O-19 + O-18 + D3 on the dashboard
+# Reset-setup guard, cloud status and clock state on the dashboard
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit

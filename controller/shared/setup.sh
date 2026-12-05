@@ -34,6 +34,13 @@ ASSUME_YES=0
 # Issue #208: the firewall step resets UFW, wiping any hand-added VNC rule.
 # Off unless the user opts in, so production units stay closed by default.
 ALLOW_VNC=0
+# owl_setup.sh --factory passes this on: a Noktura-built unit gets the full
+# security set (tools/ce_hardening_setup.sh), a self-built one the parts that
+# change nothing for its owner.
+FACTORY=0
+# The phone app remembers each OWL's certificate and warns when it changes,
+# so a re-run keeps the one the unit has. This asks for a new one.
+NEW_CERTIFICATE=0
 CLI_MODE=""
 CLI_SSID=""
 CLI_PASSWORD=""
@@ -49,6 +56,8 @@ usage() {
     echo "  --arm-firstboot           arm phone-app first-boot setup at the end"
     echo "  --yes                     skip confirmation + reboot prompts"
     echo "  --allow-vnc               open port 5900 in the firewall (default closed)"
+    echo "  --factory                 Noktura-built unit: SSH lockout, Bluetooth off"
+    echo "  --new-certificate         make a new HTTPS certificate (default: keep the unit's own)"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -60,6 +69,8 @@ while [[ $# -gt 0 ]]; do
         --arm-firstboot) ARM_FIRSTBOOT=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
         --allow-vnc) ALLOW_VNC=1; shift ;;
+        --factory) FACTORY=1; shift ;;
+        --new-certificate) NEW_CERTIFICATE=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo -e "${RED}[ERROR] Unknown option: $1${NC}"; usage; exit 1 ;;
     esac
@@ -70,11 +81,22 @@ if [[ "$NONINTERACTIVE" == "1" ]]; then
         echo -e "${RED}[ERROR] Non-interactive setup supports --mode standalone only.${NC}"
         exit 1
     fi
-    if [[ ${#CLI_PASSWORD} -lt 8 ]]; then
+    # A factory unit takes no password here: its hotspot gets the unit's own
+    # setup password (controller/setup/install_firstboot.sh), never one that
+    # is typed on a command line or shared between units.
+    if [[ "$FACTORY" == "1" && -n "$CLI_PASSWORD" ]]; then
+        echo -e "${RED}[ERROR] --factory sets the unit's own setup password; do not pass --password.${NC}"
+        exit 1
+    fi
+    if [[ "$FACTORY" != "1" && ${#CLI_PASSWORD} -lt 8 ]]; then
         echo -e "${RED}[ERROR] --password must be at least 8 characters.${NC}"
         exit 1
     fi
 fi
+
+# This unit's own setup hotspot password (3.30), root-only. Made by
+# install_firstboot.sh; read here only for a factory unit's hotspot.
+SETUP_PSK_FILE="/etc/owl-identity/setup_psk"
 
 # Initialize status tracking variables
 STATUS_PACKAGES=""
@@ -90,6 +112,7 @@ STATUS_SERVICE_PERMISSIONS=""
 STATUS_DEVICE_SETTINGS_PERMISSIONS=""
 STATUS_OWL_CONFIG=""
 STATUS_HOSTNAME=""
+STATUS_CE_HARDENING=""
 
 ERROR_PACKAGES=""
 ERROR_MQTT_BROKER=""
@@ -104,6 +127,7 @@ ERROR_SERVICE_PERMISSIONS=""
 ERROR_DEVICE_SETTINGS_PERMISSIONS=""
 ERROR_OWL_CONFIG=""
 ERROR_HOSTNAME=""
+ERROR_CE_HARDENING=""
 
 # Function to check the exit status of the last executed command
 check_status() {
@@ -339,6 +363,21 @@ collect_user_input() {
         HOSTNAME="owl-${OWL_ID}"
         SSID="${CLI_SSID:-$(default_ssid)}"
         WIFI_PASSWORD="${CLI_PASSWORD}"
+        if [[ "$FACTORY" == "1" ]]; then
+            # Named after its own serial, like its hotspot (OWL-7F3A is
+            # owl-7f3a), so two units on one network never share a name and
+            # the certificate is made for the name the unit keeps
+            HOSTNAME="$(default_ssid | tr '[:upper:]' '[:lower:]')"
+            if ! OWL_FACTORY=1 bash "${SCRIPT_DIR}/../setup/install_firstboot.sh" --setup-password; then
+                echo -e "${RED}[ERROR] Could not make this unit's setup password. Nothing was changed.${NC}"
+                exit 1
+            fi
+            WIFI_PASSWORD=$(head -n 1 "$SETUP_PSK_FILE" | tr -d '\r\n')
+            if [[ ${#WIFI_PASSWORD} -lt 8 ]]; then
+                echo -e "${RED}[ERROR] ${SETUP_PSK_FILE} is missing or too short. Nothing was changed.${NC}"
+                exit 1
+            fi
+        fi
         echo -e "${GREEN}[INFO] Non-interactive standalone setup:${NC}"
         echo -e "  Hostname: ${HOSTNAME}"
         echo -e "  WiFi Hotspot SSID: ${SSID}"
@@ -569,6 +608,21 @@ collect_user_input() {
     fi
 }
 
+# True when the unit already has a key and certificate it can go on using:
+# both are there, they belong together, and the certificate has more than 30
+# days left. Anything else (a half-written pair after a power cut, an old
+# certificate about to end) gets a new pair, or nginx would not start and the
+# dashboard would be gone.
+certificate_usable() {
+    local key="$1" cert="$2" from_cert from_key
+    sudo test -s "$key" || return 1
+    sudo test -s "$cert" || return 1
+    sudo openssl x509 -in "$cert" -noout -checkend 2592000 >/dev/null 2>&1 || return 1
+    from_cert="$(sudo openssl x509 -in "$cert" -noout -pubkey 2>/dev/null)"
+    from_key="$(sudo openssl pkey -in "$key" -pubout 2>/dev/null)"
+    [[ -n "$from_cert" && "$from_cert" == "$from_key" ]]
+}
+
 setup_fan_permissions() {
     echo -e "${GREEN}[INFO] Configuring sudo permissions for Pi 5 fan control...${NC}"
 
@@ -723,7 +777,7 @@ EOF
 
 setup_hailo_permissions() {
     # Set up Hailo from the dashboard and the app, and model uploads through
-    # nginx (docs/HAILO.md §2). One script, so a unit that reached 3.29 by a
+    # nginx. One script, so a unit that reached 3.29 by a
     # software update can run the same step by hand:
     #   sudo bash ~/owl/tools/model_support_setup.sh
     echo -e "${GREEN}[INFO] Configuring Hailo set-up and model upload permissions...${NC}"
@@ -733,6 +787,23 @@ setup_hailo_permissions() {
         return 0
     fi
     sudo OWL_USER="${CURRENT_USER}" OWL_REPO_DIR="$REPO_DIR" bash "$REPO_DIR/tools/model_support_setup.sh"
+}
+
+# The OWL's login to a rig's broker (3.30, [MQTT] broker_password, written
+# when it joined the rig with the OWL app) belongs to this device id on this
+# controller. A re-run of setup that changes neither keeps it, or a rig that
+# asks for a login would refuse the OWL until it was joined again. A new id
+# or controller drops it: it would be the wrong login there.
+#   kept_broker_password_line CONTROLLER.ini BROKER_IP DEVICE_ID
+kept_broker_password_line() {
+    [[ -f "$1" ]] || return 0
+    awk -v ip="$2" -v id="$3" '
+        { sub(/\r$/, "") }
+        /^\[/ { in_mqtt = ($0 == "[MQTT]") }
+        in_mqtt && /^broker_ip[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); same_ip = (v == ip) }
+        in_mqtt && /^device_id[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); same_id = (v == id) }
+        in_mqtt && /^broker_password[ \t]*=[ \t]*[A-Za-z0-9_-]+[ \t]*$/ { line = $0 }
+        END { if (same_ip && same_id && line != "") print line }' "$1"
 }
 
 update_owl_configs() {
@@ -762,7 +833,7 @@ update_owl_configs() {
     DEVICE_ID="${HOSTNAME}"
 
     # Re-running setup must not disconnect the unit from Noktura or reset the
-    # phone app's device token (cross-repo review 2026-09-17, O-17): the bridge
+    # phone app's device token: the bridge
     # config in /etc/mosquitto survives a re-run, so dropping [Cloud] left a
     # connected unit that reported cloud as off, and dropping [Security] turned
     # the token guard off. Keep both sections verbatim, and [Support] (a
@@ -770,10 +841,13 @@ update_owl_configs() {
     PRESERVED_SECTIONS=""
     if [[ -f "$CTRL_INI" ]]; then
         PRESERVED_SECTIONS=$(awk '
-            /^\[/ { keep = ($0 == "[Cloud]" || $0 == "[Security]" || $0 == "[Support]") }
+            /^\[/ { keep = ($0 == "[Cloud]" || $0 == "[Security]" || $0 == "[Support]" || $0 == "[Agent]") }
             keep { print }
         ' "$CTRL_INI")
     fi
+
+    local BROKER_PASSWORD_LINE
+    BROKER_PASSWORD_LINE="$(kept_broker_password_line "$CTRL_INI" "$BROKER_IP" "$DEVICE_ID")"
 
     cat > "$CTRL_INI" <<EOF
 [MQTT]
@@ -781,6 +855,7 @@ enable = True
 broker_ip = ${BROKER_IP}
 broker_port = 1883
 device_id = ${DEVICE_ID}
+${BROKER_PASSWORD_LINE}
 
 [WebDashboard]
 port = 8000
@@ -821,7 +896,7 @@ EOF
     fi
 
     # Every standalone unit gets a device token, not only phone-set-up ones: the
-    # dashboard's cloud route fails closed without one (O-10), and a maker's
+    # dashboard's cloud route fails closed without one, and a maker's
     # app re-earns the token with the hotspot password (POST /api/settings/token).
     if [[ "$OWL_MODE" == "standalone" ]] && ! grep -q '^device_token[[:space:]]*=' "$CTRL_INI"; then
         DEVICE_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
@@ -897,10 +972,10 @@ sudo apt-get update
 
 if [[ "$OWL_MODE" == "standalone" ]]; then
     echo -e "${GREEN}[INFO] Installing MQTT broker and clients (standalone mode)...${NC}"
-    sudo apt-get install -y mosquitto mosquitto-clients nginx network-manager avahi-daemon ssl-cert net-tools ufw openssl
+    sudo apt-get install -y mosquitto mosquitto-clients nginx network-manager avahi-daemon ssl-cert net-tools ufw openssl qrencode
 else
     echo -e "${GREEN}[INFO] Installing MQTT clients only (networked mode)...${NC}"
-    sudo apt-get install -y mosquitto-clients nginx network-manager avahi-daemon ssl-cert net-tools ufw openssl
+    sudo apt-get install -y mosquitto-clients nginx network-manager avahi-daemon ssl-cert net-tools ufw openssl qrencode
 fi
 
 check_status "Installing system packages (nginx, ufw, openssl, avahi-daemon, mosquitto, net-tools)" "PACKAGES"
@@ -1007,6 +1082,10 @@ elif [[ "$NET_INTERFACE" == "wifi" ]]; then
 
     # Add new WiFi connection
     nmcli con add type wifi con-name "${SSID}" ifname wlan0 ssid "${SSID}"
+    # A factory unit transmits on 2.4 GHz only (3.30)
+    if [[ "$FACTORY" == "1" ]]; then
+        nmcli con modify "${SSID}" 802-11-wireless.band bg
+    fi
 
     # Configure WiFi security
     nmcli con modify "${SSID}" wifi-sec.key-mgmt wpa-psk
@@ -1073,7 +1152,8 @@ sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 # 1883 stays closed: the standalone broker listens on loopback only, and a
 # networked OWL runs no broker (the in-cab controller opens its own port).
-sudo ufw allow 8500/tcp  # GPS NMEA forwarding from Teltonika router
+# 8500 (GPS NMEA over TCP) stays closed too: only the in-cab controller
+# listens there, and its own setup opens it when that GPS source is chosen.
 
 # Optional VNC (issue #208) — only when explicitly requested
 if [[ "$ALLOW_VNC" == "1" ]]; then
@@ -1120,17 +1200,22 @@ setup_device_settings_permissions
 setup_update_permissions
 setup_hailo_permissions
 
-# Step 7: Generate SSL certificates
-echo -e "${GREEN}[INFO] Generating SSL certificates...${NC}"
+# Step 7: SSL certificate. A re-run keeps the one the unit has (3.30): the
+# phone app remembers it and would warn about a changed one.
 sudo mkdir -p /etc/ssl/private
 sudo mkdir -p /etc/ssl/certs
 
-# Create self-signed certificate
-sudo openssl req -x509 -nodes -days 3650 \
-    -newkey rsa:2048 \
-    -keyout /etc/ssl/private/owl.key \
-    -out /etc/ssl/certs/owl.crt \
-    -subj "/CN=${HOSTNAME}.local/C=US/ST=State/L=City/O=OWL/OU=Dashboard"
+if [[ "$NEW_CERTIFICATE" != "1" ]] && certificate_usable /etc/ssl/private/owl.key /etc/ssl/certs/owl.crt; then
+    echo -e "${GREEN}[INFO] Keeping this OWL's SSL certificate (--new-certificate makes a new one)${NC}"
+else
+    echo -e "${GREEN}[INFO] Generating SSL certificates...${NC}"
+    # Create self-signed certificate
+    sudo openssl req -x509 -nodes -days 3650 \
+        -newkey rsa:4096 \
+        -keyout /etc/ssl/private/owl.key \
+        -out /etc/ssl/certs/owl.crt \
+        -subj "/CN=${HOSTNAME}.local/C=US/ST=State/L=City/O=OWL/OU=Dashboard"
+fi
 
 # Set proper permissions
 sudo chmod 600 /etc/ssl/private/owl.key
@@ -1384,7 +1469,6 @@ OWL Dashboard Configuration
 Mode: Standalone
 OWL ID: ${OWL_ID}
 SSID: ${SSID}
-WiFi Password: ${WIFI_PASSWORD}
 IP Address: 10.42.0.1/24
 Hostname: ${HOSTNAME}
 
@@ -1394,7 +1478,7 @@ Access URLs:
 
 MQTT Configuration:
 - Broker: localhost:1883 (local broker)
-- Network Access: 10.42.0.1:1883
+- Network Access: none (this OWL only)
 - Config: /etc/mosquitto/conf.d/owl.conf
 - Main Config: /etc/mosquitto/mosquitto.conf
 - Log: /var/log/mosquitto/mosquitto.log
@@ -1450,6 +1534,19 @@ fi
 
 sudo chmod 644 /opt/owl-dash-config.txt
 
+# Step 13b: security settings that need root. After the firewall step (which
+# resets ufw) and the summary file, so neither undoes it. One script, so a
+# unit that reached 3.30 by a software update can run the same step by hand:
+#   sudo bash ~/owl/tools/ce_hardening_setup.sh
+echo -e "${GREEN}[INFO] Applying security settings...${NC}"
+HARDENING_ARGS=""
+if [[ "$FACTORY" == "1" ]]; then
+    HARDENING_ARGS="--factory"
+fi
+sudo OWL_USER="${CURRENT_USER}" OWL_REPO_DIR="/home/${CURRENT_USER}/owl" \
+    bash "${SCRIPT_DIR}/../../tools/ce_hardening_setup.sh" $HARDENING_ARGS
+check_status "Security settings (tools/ce_hardening_setup.sh)" "CE_HARDENING"
+
 # Step 14: Final system validation
 echo -e "${GREEN}[INFO] Performing final system validation...${NC}"
 
@@ -1488,6 +1585,7 @@ echo -e "$STATUS_SSL_CERT SSL Certificate Generation"
 echo -e "$STATUS_AVAHI_CONFIG Avahi Service Configuration"
 echo -e "$STATUS_SERVICES Service Management"
 echo -e "$STATUS_OWL_CONFIG OWL Config Files"
+echo -e "$STATUS_CE_HARDENING Security Settings"
 
 if [[ "$OWL_MODE" == "standalone" ]]; then
     echo -e "\n${GREEN}[INFO] Standalone Mode - Dashboard Access:${NC}"
@@ -1499,9 +1597,7 @@ if [[ "$OWL_MODE" == "standalone" ]]; then
 
     echo -e "\n${GREEN}[INFO] Testing Commands:${NC}"
     echo -e "  mosquitto_pub -h localhost -t 'owl/test' -m 'hello'"
-    echo -e "  mosquitto_pub -h 10.42.0.1 -t 'owl/test' -m 'hello'"
     echo -e "  mosquitto_sub -h localhost -t 'owl/#'"
-    echo -e "  mosquitto_sub -h 10.42.0.1 -t 'owl/#'"
     echo -e "  systemctl status owl-dash mosquitto"
     echo -e "  journalctl -u owl-dash -f"
 else
@@ -1546,8 +1642,13 @@ else
     fi
 fi
 
-if [[ "$STATUS_PACKAGES" == "${TICK}" && "$STATUS_MQTT_BROKER" == "${TICK}" && "$STATUS_WIFI_CONFIG" == "${TICK}" && "$STATUS_HOSTNAME" == "${TICK}" && "$STATUS_UFW_CONFIG" == "${TICK}" && "$STATUS_NGINX_CONFIG" == "${TICK}" && "$STATUS_SSL_CERT" == "${TICK}" && "$STATUS_AVAHI_CONFIG" == "${TICK}" && "$STATUS_SERVICES" == "${TICK}" && "$STATUS_FAN_PERMISSIONS" == "${TICK}" && "$STATUS_SERVICE_PERMISSIONS" == "${TICK}" && "$STATUS_DEVICE_SETTINGS_PERMISSIONS" == "${TICK}" && "$STATUS_OWL_CONFIG" == "${TICK}" ]]; then
+if [[ "$STATUS_PACKAGES" == "${TICK}" && "$STATUS_MQTT_BROKER" == "${TICK}" && "$STATUS_WIFI_CONFIG" == "${TICK}" && "$STATUS_HOSTNAME" == "${TICK}" && "$STATUS_UFW_CONFIG" == "${TICK}" && "$STATUS_NGINX_CONFIG" == "${TICK}" && "$STATUS_SSL_CERT" == "${TICK}" && "$STATUS_AVAHI_CONFIG" == "${TICK}" && "$STATUS_SERVICES" == "${TICK}" && "$STATUS_FAN_PERMISSIONS" == "${TICK}" && "$STATUS_SERVICE_PERMISSIONS" == "${TICK}" && "$STATUS_DEVICE_SETTINGS_PERMISSIONS" == "${TICK}" && "$STATUS_OWL_CONFIG" == "${TICK}" && ( "$FACTORY" != "1" || "$STATUS_CE_HARDENING" == "${TICK}" ) ]]; then
     echo -e "\n${GREEN}[COMPLETE] OWL setup completed successfully!${NC}"
+    # A unit sold by Noktura does not ship without the security settings. On
+    # a self-built OWL the install stands and this is the one thing to retry.
+    if [[ "$STATUS_CE_HARDENING" != "${TICK}" ]]; then
+        echo -e "${ORANGE}[WARN] Security settings not applied. Retry: sudo bash ~/owl/tools/ce_hardening_setup.sh${NC}"
+    fi
 
     echo -e "\n${GREEN}[INFO] Setup Complete - Reboot Recommended${NC}"
     echo -e "${GREEN}======================================${NC}"
@@ -1583,7 +1684,7 @@ if [[ "$STATUS_PACKAGES" == "${TICK}" && "$STATUS_MQTT_BROKER" == "${TICK}" && "
             read -p "Arm phone-app first-boot setup (for shipping to an end user)? (y/n): " arm_choice
         fi
         if [[ "$arm_choice" =~ ^[Yy]$ ]]; then
-            if bash "${FIRSTBOOT_SCRIPT}" --arm; then
+            if OWL_FACTORY="$FACTORY" bash "${FIRSTBOOT_SCRIPT}" --arm; then
                 echo -e "${TICK} First-boot setup armed — unit enters setup mode on next boot"
             else
                 echo -e "${CROSS} First-boot arming failed — fix the issue and run:"
@@ -1640,6 +1741,7 @@ else
     if [[ -n "$ERROR_AVAHI_CONFIG" ]]; then echo -e "${RED}[ERROR] Avahi Config: $ERROR_AVAHI_CONFIG${NC}"; fi
     if [[ -n "$ERROR_SERVICES" ]]; then echo -e "${RED}[ERROR] Services: $ERROR_SERVICES${NC}"; fi
     if [[ -n "$ERROR_OWL_CONFIG" ]]; then echo -e "${RED}[ERROR] OWL Config: $ERROR_OWL_CONFIG${NC}"; fi
+    if [[ -n "$ERROR_CE_HARDENING" ]]; then echo -e "${RED}[ERROR] Security settings: $ERROR_CE_HARDENING (retry: sudo bash ~/owl/tools/ce_hardening_setup.sh)${NC}"; fi
 
     echo -e "\n${RED}[ERROR] Please fix the above issues before rebooting.${NC}"
     exit 1

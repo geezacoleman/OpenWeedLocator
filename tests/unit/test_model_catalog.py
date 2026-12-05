@@ -1,5 +1,5 @@
 """utils/model_catalog.py: what is in models/, which build runs, class names,
-uploads and storage (docs/HAILO.md §3). No Hailo needed: parse-hef is faked
+uploads and storage. No Hailo needed: parse-hef is faked
 from the file's own text, so a test HEF says what chip it is built for."""
 
 import json
@@ -369,7 +369,7 @@ class TestSidecarNames:
 
 class TestRefusals:
     """A Run on the model can't run, or deleting the model AI loads, is
-    refused before anything is saved or removed (owl-app review 2026-11-21)."""
+    refused before anything is saved or removed."""
 
     def model(self, tmp_path, cpu=True, archs=('HAILO8L',)):
         if cpu:

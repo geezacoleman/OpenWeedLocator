@@ -50,6 +50,7 @@ STATUS_DASHBOARD_SERVICE=""
 STATUS_KIOSK_MODE=""
 STATUS_DISPLAY_ROTATION=""
 STATUS_UFW_CONFIG=""
+STATUS_CE_HARDENING=""
 STATUS_SERVICES=""
 STATUS_CONTROLLER_INI=""
 STATUS_AGENT_DEPS=""
@@ -67,6 +68,7 @@ ERROR_DASHBOARD_SERVICE=""
 ERROR_KIOSK_MODE=""
 ERROR_DISPLAY_ROTATION=""
 ERROR_UFW_CONFIG=""
+ERROR_CE_HARDENING=""
 ERROR_SERVICES=""
 ERROR_CONTROLLER_INI=""
 ERROR_AGENT_DEPS=""
@@ -110,8 +112,9 @@ test_mqtt_broker() {
 
     # Test 3: Test local connection (localhost)
     echo -e "${GREEN}[INFO] Testing local MQTT connection...${NC}"
+    broker_login_args
     for attempt in 1 2 3; do
-        if timeout 5 mosquitto_pub -h localhost -t "test/controller/setup" -m "test_local_$attempt" 2>/dev/null; then
+        if timeout 5 mosquitto_pub -h localhost "${MQTT_LOGIN[@]}" -t "test/controller/setup" -m "test_local_$attempt" 2>/dev/null; then
             echo -e "${TICK} Local MQTT connection successful (attempt $attempt)"
             mqtt_test_passed=true
             break
@@ -128,7 +131,7 @@ test_mqtt_broker() {
 
     # Test 4: Check configuration file
     if [ -f "/etc/mosquitto/conf.d/owl_controller.conf" ]; then
-        if grep -q "allow_anonymous true" /etc/mosquitto/conf.d/owl_controller.conf &&
+        if grep -qE "^allow_anonymous (true|false)" /etc/mosquitto/conf.d/owl_controller.conf &&
            grep -q "listener 1883 0.0.0.0" /etc/mosquitto/conf.d/owl_controller.conf; then
             echo -e "${TICK} MQTT configuration file is correct"
         else
@@ -150,9 +153,25 @@ test_mqtt_broker() {
     fi
 }
 
+# On a rig that asks OWLs for a login ([MQTT] require_login = True) the
+# broker tests below must log in too, as the controller: its password is in
+# CONTROLLER.ini (tools/ce_hardening_setup.sh puts it there). An open broker
+# ignores a login, so they pass it whenever there is one.
+MQTT_LOGIN=()
+broker_login_args() {
+    local password
+    password="$(awk '/^\[/ { in_mqtt = ($0 == "[MQTT]") }
+                     in_mqtt && /^broker_password[ \t]*=/ { sub(/^[^=]*=[ \t]*/, ""); print; exit }' \
+                "${SCRIPT_DIR}/../../config/CONTROLLER.ini" 2>/dev/null)"
+    MQTT_LOGIN=()
+    [[ -n "$password" ]] && MQTT_LOGIN=(-u controller -P "$password")
+    return 0
+}
+
 final_mqtt_validation() {
     echo -e "${GREEN}[INFO] Final MQTT connectivity validation...${NC}"
-    if timeout 3 mosquitto_pub -h localhost -t "owl/test/controller" -m "controller_ready" 2>/dev/null; then
+    broker_login_args
+    if timeout 3 mosquitto_pub -h localhost "${MQTT_LOGIN[@]}" -t "owl/test/controller" -m "controller_ready" 2>/dev/null; then
         echo -e "${TICK} MQTT broker ready for OWL communication"
     else
         echo -e "${ORANGE}[WARNING] Final MQTT test failed - check logs after reboot: journalctl -u mosquitto${NC}"
@@ -635,17 +654,24 @@ configure_hostname() {
 configure_mqtt_broker() {
     echo -e "${GREEN}[INFO] Configuring MQTT broker...${NC}"
 
-    # Create MQTT configuration
-    tee /etc/mosquitto/conf.d/owl_controller.conf > /dev/null <<EOF
+    # A rig that asks its OWLs for a login keeps doing so after a re-run:
+    # owl-broker-login wrote that file ([MQTT] require_login in CONTROLLER.ini)
+    if grep -q '^allow_anonymous false' /etc/mosquitto/conf.d/owl_controller.conf 2>/dev/null; then
+        echo -e "${GREEN}[INFO] This rig asks OWLs for a login: broker settings kept${NC}"
+    else
+        # Create MQTT configuration
+        tee /etc/mosquitto/conf.d/owl_controller.conf > /dev/null <<EOF
 # OWL Controller MQTT Configuration
 # Extends the main mosquitto.conf settings
 
-# Allow anonymous connections (required for OWL dashboard)
+# Open to the rig network. [MQTT] require_login = True in CONTROLLER.ini makes
+# every OWL log in instead (see the networked controller docs).
 allow_anonymous true
 
 # Listen on all interfaces so network clients can connect
 listener 1883 0.0.0.0
 EOF
+    fi
 
     # Ensure log directory exists
     mkdir -p /var/log/mosquitto
@@ -661,7 +687,7 @@ generate_ssl_certificate() {
     mkdir -p /etc/ssl/private /etc/ssl/certs
 
     openssl req -x509 -nodes -days 3650 \
-        -newkey rsa:2048 \
+        -newkey rsa:4096 \
         -keyout /etc/ssl/private/owl-controller.key \
         -out /etc/ssl/certs/owl-controller.crt \
         -subj "/CN=${HOSTNAME}.local/C=US/ST=State/L=City/O=OWL/OU=Controller" \
@@ -795,7 +821,8 @@ configure_firewall() {
     ufw allow 80/tcp comment 'HTTP' > /dev/null 2>&1
     ufw allow 443/tcp comment 'HTTPS' > /dev/null 2>&1
     ufw allow 1883/tcp comment 'MQTT' > /dev/null 2>&1
-    ufw allow 8500/tcp comment 'GPS NMEA from Teltonika' > /dev/null 2>&1
+    # 8500 (GPS NMEA over TCP) is opened by run_ce_hardening, and only when
+    # the GPS source chosen above is tcp.
     ufw allow 5353/udp comment 'mDNS' > /dev/null 2>&1
 
     ufw allow 'Nginx Full'
@@ -1125,6 +1152,20 @@ start_services() {
     fi
 }
 
+# Step 14b: security settings that need root (tools/ce_hardening_setup.sh).
+# After start_services, which enables the firewall configure_firewall reset,
+# and after CONTROLLER.ini exists: the script reads [GPS] source from it and
+# opens port 8500 only for source = tcp. Re-run it after changing the source:
+#   sudo bash ~/owl/tools/ce_hardening_setup.sh
+run_ce_hardening() {
+    echo -e "${GREEN}[INFO] Applying security settings...${NC}"
+    local repo
+    repo="$(realpath "${SCRIPT_DIR}/../..")"
+    OWL_USER="${CURRENT_USER}" OWL_REPO_DIR="${repo}" \
+        bash "${repo}/tools/ce_hardening_setup.sh" --controller
+    check_status "Security settings (tools/ce_hardening_setup.sh)" "CE_HARDENING"
+}
+
 # Step 13: Create CONTROLLER.ini for networked.py
 create_controller_ini() {
     echo -e "${GREEN}[INFO] Creating CONTROLLER.ini for the networked dashboard...${NC}"
@@ -1141,11 +1182,21 @@ create_controller_ini() {
     # Re-running setup (for example to switch the dashboard) must not unpair
     # the rig from Noktura or reset the collect screen's settings: the bridge
     # config in /etc/mosquitto survives a re-run, so keep [Cloud] and
-    # [Collect] verbatim (same rule as controller/shared/setup.sh, O-17).
+    # [Collect] verbatim (same rule as controller/shared/setup.sh).
     PRESERVED_SECTIONS=""
+    # The rig's broker login survives a re-run too: whether OWLs must log in,
+    # and the controller's own password (the broker already knows it).
+    local REQUIRE_LOGIN="False" BROKER_PASSWORD_LINE="" kept
+    if [[ -f "$CTRL_INI" ]]; then
+        kept=$(awk '/^\[/ { in_mqtt = ($0 == "[MQTT]") }
+                    in_mqtt && /^require_login[ \t]*=/ { sub(/^[^=]*=[ \t]*/, ""); print; exit }' "$CTRL_INI")
+        [[ "${kept,,}" =~ ^(true|yes|on|1)$ ]] && REQUIRE_LOGIN="True"
+        BROKER_PASSWORD_LINE=$(awk '/^\[/ { in_mqtt = ($0 == "[MQTT]") }
+                    in_mqtt && /^broker_password[ \t]*=[ \t]*[a-f0-9]+[ \t]*$/ { print; exit }' "$CTRL_INI")
+    fi
     if [[ -f "$CTRL_INI" ]]; then
         PRESERVED_SECTIONS=$(awk '
-            /^\[/ { keep = ($0 == "[Cloud]" || $0 == "[Collect]") }
+            /^\[/ { keep = ($0 == "[Cloud]" || $0 == "[Collect]" || $0 == "[Agent]") }
             keep { print }
         ' "$CTRL_INI")
     fi
@@ -1156,6 +1207,11 @@ enable = True
 broker_ip = localhost
 broker_port = 1883
 device_id = auto
+# True: this rig's broker refuses an OWL that does not log in. Each OWL gets
+# its login when it joins the rig with the OWL app. Leave False until every
+# OWL on the rig has one. After changing: sudo bash ~/owl/tools/ce_hardening_setup.sh --controller
+require_login = ${REQUIRE_LOGIN}
+${BROKER_PASSWORD_LINE}
 
 [WebDashboard]
 port = 8000
@@ -1199,13 +1255,15 @@ EOF
     fi
 
     chown "${CURRENT_USER}:${CURRENT_USER}" "$CTRL_INI"
+    # It holds the controller's broker password: owner and group only
+    chmod 640 "$CTRL_INI"
 
     echo -e "${TICK} CONTROLLER.ini written to ${CTRL_INI}"
     echo -e "${GREEN}[INFO]   Dashboard: ${DASHBOARD_UI}${NC}"
     echo -e "${GREEN}[INFO]   MQTT: broker=localhost:1883 (this controller IS the broker)${NC}"
     echo -e "${GREEN}[INFO]   Network: mode=networked, static_ip=${STATIC_IP}${NC}"
     case "$GPS_SOURCE" in
-        none)   echo -e "${GREEN}[INFO]   GPS: disabled — re-run setup or edit CONTROLLER.ini to enable${NC}" ;;
+        none)   echo -e "${GREEN}[INFO]   GPS: disabled — re-run setup, or edit CONTROLLER.ini (for source = tcp also run: sudo bash ~/owl/tools/ce_hardening_setup.sh)${NC}" ;;
         serial) echo -e "${GREEN}[INFO]   GPS: USB serial on ${GPS_SERIAL_DEV} @ ${GPS_SERIAL_BAUD}${NC}" ;;
         tcp)    echo -e "${GREEN}[INFO]   GPS: Teltonika TCP on port 8500${NC}" ;;
         gpsd)   echo -e "${GREEN}[INFO]   GPS: gpsd daemon reading ${GPS_SERIAL_DEV}${NC}" ;;
@@ -1446,6 +1504,9 @@ main() {
     # Step 14: Start services
     start_services
 
+    # Step 14b: Security settings (port 8500 follows the GPS source)
+    run_ce_hardening
+
     # Step 15: Create config summary
     create_config_summary
 
@@ -1465,6 +1526,7 @@ main() {
     echo -e "$STATUS_NGINX_CONFIG Nginx Configuration"
     echo -e "$STATUS_AVAHI_CONFIG Avahi (.local) Configuration"
     echo -e "$STATUS_UFW_CONFIG Firewall Configuration"
+    echo -e "$STATUS_CE_HARDENING Security Settings"
     echo -e "$STATUS_DASHBOARD_SERVICE Dashboard Service"
     echo -e "$STATUS_CONTROLLER_INI CONTROLLER.ini"
     echo -e "$STATUS_SERVICES Service Management"
