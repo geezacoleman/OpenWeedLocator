@@ -83,7 +83,15 @@ if [[ "$TYPE" == "tag" ]]; then
     elif detail="$(git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen \
                        -c gpg.ssh.allowedSignersFile="$SIGNERS" \
                        verify-tag "refs/tags/$REF" 2>&1)"; then
-        signed=1
+        # The signature covers the name written inside the tag, not the name
+        # it was fetched under. An old signed release offered under a newer
+        # name would pass the signature and the "no older release" check.
+        named="$(git cat-file tag "refs/tags/$REF" 2>/dev/null | sed -n 's/^tag //p' | head -n 1)"
+        if [[ "$named" == "$REF" ]]; then
+            signed=1
+        else
+            detail="the signed tag inside is ${named:-unnamed}, not $REF"
+        fi
     else
         detail="$(echo "$detail" | tr '\n' ' ' | cut -c 1-200)"
     fi

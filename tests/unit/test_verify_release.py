@@ -127,6 +127,19 @@ def test_anything_else_is_refused(factory, ref, why):
     assert 'Refused' in result.stdout
 
 
+def test_an_old_signed_release_under_a_newer_name_is_refused(factory):
+    """Whoever controls the download could offer a genuine old release under
+    a newer tag name. The signature is good; the name inside it gives it away."""
+    git = factory.release.git
+    git('update-ref', 'refs/tags/v9.9.9', git('rev-parse', f'refs/tags/{OLDER}'))
+    try:
+        result = factory.check('v9.9.9')
+    finally:
+        git('update-ref', '-d', 'refs/tags/v9.9.9')
+    assert result.returncode == 10, result.stdout + result.stderr
+    assert f'the signed tag inside is {OLDER}, not v9.9.9' in result.stdout
+
+
 def test_a_branch_is_not_a_release(factory):
     result = factory.check('main', 'branch')
     assert result.returncode == 10
