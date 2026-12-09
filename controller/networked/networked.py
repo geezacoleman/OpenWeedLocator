@@ -3311,7 +3311,9 @@ def _deploy_plan(model, device_ids):
         files = model_catalog.fleet_files(model, accelerator if multi else 'cpu')
         if not multi:
             files = [b for b in files if not b.is_hailo][:1]
-        if not files:
+        if not files and model_catalog.model_warning(model, accelerator):
+            note = f'{model.name} needs a Hailo-8L version for this OWL'
+        elif not files:
             chip = model_catalog.CHIP_NAMES.get(accelerator, 'CPU')
             note = f'nothing {model.name} has runs on this OWL ({chip})'
         else:

@@ -21,6 +21,9 @@ Hailo card, chip not known yet".
 Hailo models run through Ultralytics too, so an accelerator needs
 ultralytics as well as the runtime.
 
+'accelerator' is the builds this OWL loads; 'hailo.chip' is the card fitted.
+They differ where the card is restricted (model_catalog.FACTORY_BUILDS).
+
 Computed once at startup (and again after a software update completes):
 the lspci probe is a subprocess, never something to run per heartbeat.
 """
@@ -29,6 +32,8 @@ import importlib.util
 import os
 import shutil
 import subprocess
+
+from utils import model_catalog, unit_policy
 
 AI_ALGORITHMS = ('gog', 'gog-hybrid')
 HAILO_DEVICE = '/dev/hailo0'
@@ -109,6 +114,8 @@ def detect(runner=None):
     chip = hailo_chip(pcie_line, hailo_runtime, runner) if hailo_present else None
     if hailo_present and hailo_runtime and cpu_installed and chip in SUPPORTED_HAILO_CHIPS:
         accelerator = chip
+        if unit_policy.is_factory_unit():
+            accelerator = model_catalog.FACTORY_BUILDS.get(chip, chip)
     elif cpu_installed:
         accelerator = 'cpu'
     else:

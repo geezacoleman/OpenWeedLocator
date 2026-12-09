@@ -10,8 +10,13 @@ from utils import ai_capability as aic
 
 
 def _fake_env(monkeypatch, tmp_path, modules=(), dev_hailo=False, lspci_out=None,
-              identify_out=None):
-    """modules: importable names. lspci_out / identify_out None = tool not installed."""
+              identify_out=None, factory=False):
+    """modules: importable names. lspci_out / identify_out None = tool not installed.
+    factory: a unit built by Noktura (the marker file exists)."""
+    marker = tmp_path / 'factory-marker'
+    if factory:
+        marker.write_text('factory')
+    monkeypatch.setenv('OWL_FACTORY_MARKER', str(marker))
     monkeypatch.setattr(aic.importlib.util, 'find_spec',
                         lambda name: object() if name in modules else None)
     device = tmp_path / 'hailo0'
@@ -57,6 +62,33 @@ class TestDetect:
         ai = aic.detect(runner)
         assert ai['hailo'] == {'present': True, 'chip': chip, 'runtime': True, 'hailort': '4.23.0'}
         assert ai['accelerator'] == chip
+
+    def test_factory_hailo8_loads_hailo8l_builds(self, monkeypatch, tmp_path):
+        # The card is still reported as it is; only what it loads changes
+        runner, _ = _fake_env(monkeypatch, tmp_path, modules={'ultralytics', 'hailo_platform'},
+                              dev_hailo=True, identify_out='Device Architecture: HAILO8\n',
+                              factory=True)
+        ai = aic.detect(runner)
+        assert ai['hailo']['chip'] == 'hailo8'
+        assert ai['accelerator'] == 'hailo8l'
+
+    def test_factory_hailo8l_is_unchanged(self, monkeypatch, tmp_path):
+        runner, _ = _fake_env(monkeypatch, tmp_path, modules={'ultralytics', 'hailo_platform'},
+                              dev_hailo=True, identify_out='Device Architecture: HAILO8L\n',
+                              factory=True)
+        ai = aic.detect(runner)
+        assert (ai['hailo']['chip'], ai['accelerator']) == ('hailo8l', 'hailo8l')
+
+    def test_factory_unit_without_a_hailo_still_runs_on_the_cpu(self, monkeypatch, tmp_path):
+        runner, _ = _fake_env(monkeypatch, tmp_path, modules={'ultralytics'}, factory=True)
+        assert aic.detect(runner)['accelerator'] == 'cpu'
+
+    def test_a_card_with_no_restriction_listed_is_unchanged_on_a_factory_unit(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(aic.model_catalog, 'FACTORY_BUILDS', {})
+        runner, _ = _fake_env(monkeypatch, tmp_path, modules={'ultralytics', 'hailo_platform'},
+                              dev_hailo=True, identify_out='Device Architecture: HAILO8\n',
+                              factory=True)
+        assert aic.detect(runner)['accelerator'] == 'hailo8'
 
     def test_a_hailo_without_ultralytics_is_not_an_accelerator(self, monkeypatch, tmp_path):
         # Hailo models run through Ultralytics' Hailo backend

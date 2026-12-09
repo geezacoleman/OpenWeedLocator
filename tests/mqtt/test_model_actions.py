@@ -71,12 +71,13 @@ def test_a_model_that_is_not_there(mqtt_publisher, models):
     assert action(mqtt_publisher)['error'] == 'ghost is not on this OWL'
 
 
-@pytest.mark.parametrize('chip, name', [('hailo8l', 'Hailo-8L'), ('hailo8', 'Hailo-8')])
-def test_refusals_name_the_chip_the_way_people_write_it(chip, name):
-    # The raw chip code must never show
+@pytest.mark.parametrize('chip', ['hailo8l', 'hailo8'])
+def test_refusals_never_show_the_raw_chip_code(chip):
     model = model_catalog.Model('weeds', [model_catalog.Build(Path('weeds.pt'), 'pt', 'cpu')], {})
-    reason = model_catalog.run_on_refusal(model, 'hailo', chip)
-    assert name in reason and chip not in reason
+    assert model_catalog.run_on_refusal(model, 'hailo', chip) == 'weeds has no Hailo version'
+    heavy = model_catalog.Model('weeds', [model_catalog.Build(Path('weeds_h8_hailo_model'), 'hailo', 'hailo8')], {})
+    reason = model_catalog.run_on_refusal(heavy, 'hailo', 'hailo8l')
+    assert reason == 'weeds needs a Hailo-8L version to run on the Hailo' and 'hailo8' not in reason
 
 
 def test_model_action_stays_local_until_noktura_reads_it():

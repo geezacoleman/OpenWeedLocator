@@ -504,6 +504,20 @@ class TestDeployToAMixedFleet:
         assert resp.get_json()['plan'] == {'owl-1': 'Hailo-8L version + CPU version'}
         assert not mock_ctrl.mqtt_client.publish.called
 
+    def test_an_owl_that_loads_8l_builds_is_told_what_a_hailo8_only_model_needs(
+            self, model_test_client, monkeypatch):
+        client, mock_ctrl, models_dir = model_test_client
+        self.library(models_dir, monkeypatch)
+        (models_dir / 'heavy_h8_hailo_model').mkdir()
+        (models_dir / 'heavy_h8_hailo_model' / 'model.hef').write_text(
+            'Architecture HEF was compiled for: HAILO8\n')
+        self.owls(mock_ctrl, **{'owl-1': 'hailo8l', 'owl-2': 'hailo8'})
+        resp = client.post('/api/models/deploy', json={
+            'model_name': 'heavy', 'device_ids': ['owl-1', 'owl-2'], 'preview': True})
+        plan = resp.get_json()['plan']
+        assert plan['owl-1'] == 'heavy needs a Hailo-8L version for this OWL'
+        assert plan['owl-2'] == 'Hailo-8 version'
+
     def test_an_owl_without_space_is_skipped_and_told(self, model_test_client, monkeypatch):
         client, mock_ctrl, models_dir = model_test_client
         self.library(models_dir, monkeypatch)
