@@ -11,7 +11,9 @@ A model is every file and folder that shares a base name:
 
 Which build runs is decided here (build_order), not by file name: a Hailo
 build's chip comes from the HEF itself (hailortcli parse-hef). A hailo8l HEF
-runs on a Hailo-8 and an 8L; a hailo8 HEF runs only on a Hailo-8.
+runs on a Hailo-8 and an 8L; a hailo8 HEF runs only on a Hailo-8. `accelerator`
+below is what the OWL reports it loads, which a card restriction can narrow
+(FACTORY_BUILDS).
 
 Shared by owl.py (what to load), mqtt_manager (state, downloads) and both
 dashboards (upload, delete). Nothing here imports ultralytics or HailoRT.
@@ -31,6 +33,9 @@ logger = logging.getLogger(__name__)
 HAILO_ARCHS = ('hailo8', 'hailo8l')
 # What each chip can run, best first
 RUNNABLE = {'hailo8': ('hailo8', 'hailo8l'), 'hailo8l': ('hailo8l',)}
+# Card restrictions on a unit built by Noktura: card fitted -> the builds it
+# loads there. A card not listed loads its own builds.
+FACTORY_BUILDS = {'hailo8': 'hailo8l'}
 CHIP_NAMES = {'hailo8': 'Hailo-8', 'hailo8l': 'Hailo-8L', 'hailo10h': 'Hailo-10H'}
 RUN_ON = ('auto', 'hailo', 'cpu')
 DEFAULT_STORAGE_GB = 3
@@ -227,14 +232,44 @@ def read_metadata(folder):
     return meta
 
 
+OWL_METADATA = '# Written by the OWL'
+
+
+def _names_yaml(names):
+    return 'names:\n' + ''.join(f"  {i}: '{str(n).replace(chr(39), '')}'\n" for i, n in enumerate(names))
+
+
 def write_metadata(folder, names, task='detect', imgsz=None, nms=True):
-    """A metadata.yaml Ultralytics' Hailo backend can load."""
+    """A metadata.yaml Ultralytics' Hailo backend can load. names stay last:
+    _rename_classes replaces everything after them."""
     h, w = (imgsz or (640, 640))[:2]
-    lines = ['# Written by the OWL (utils/model_catalog.py) for a bare .hef',
+    lines = [f'{OWL_METADATA} (utils/model_catalog.py) for a bare .hef',
              f'task: {task}', 'stride: 32', 'batch: 1',
-             'imgsz:', f'- {h}', f'- {w}', f'nms: {"true" if nms else "false"}', 'names:']
-    lines += [f"  {i}: '{str(n).replace(chr(39), '')}'" for i, n in enumerate(names)]
-    (Path(folder) / 'metadata.yaml').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+             'imgsz:', f'- {h}', f'- {w}', f'nms: {"true" if nms else "false"}']
+    (Path(folder) / 'metadata.yaml').write_text('\n'.join(lines) + '\n' + _names_yaml(names),
+                                                encoding='utf-8')
+
+
+def _owl_wrote(folder):
+    """True for a metadata.yaml write_metadata made, not an Ultralytics export's."""
+    try:
+        return (Path(folder) / 'metadata.yaml').read_text(
+            encoding='utf-8', errors='replace').startswith(OWL_METADATA)
+    except OSError:
+        return False
+
+
+def _rename_classes(folder, names):
+    """Put names into a metadata.yaml the OWL wrote. True when it changed."""
+    path = Path(folder) / 'metadata.yaml'
+    text = path.read_text(encoding='utf-8')
+    new = text.partition('names:\n')[0] + _names_yaml(names)
+    if new == text:
+        return False
+    tmp = path.with_name('.metadata.yaml.tmp')
+    tmp.write_text(new, encoding='utf-8')
+    os.replace(tmp, path)
+    return True
 
 
 def _sidecar_path(models_dir, name):
@@ -396,7 +431,6 @@ def build_order(model, accelerator, run_on=None):
     run_on = model.run_on or (run_on if run_on in RUN_ON else 'auto')
     hailo = best_hailo_build(model, accelerator)
     cpu = model.cpu_build
-    chip = CHIP_NAMES.get(accelerator or '', 'Hailo')
     if run_on == 'cpu':
         return ([cpu], None) if cpu else ([], f'{model.name} has no CPU version (.pt or NCNN)')
     if run_on == 'hailo':
@@ -404,16 +438,17 @@ def build_order(model, accelerator, run_on=None):
             return [hailo], None
         if not runnable_archs(accelerator):
             return [], f'{model.name} is set to run on the Hailo, but this OWL has no working Hailo'
-        return [], f'No Hailo version of {model.name} runs on this {chip}'
+        if model.hailo_builds:
+            return [], f'{model.name} needs a Hailo-8L version to run on the Hailo'
+        return [], f'{model.name} has no Hailo version'
     order = [b for b in (hailo, cpu) if b]
     if order:
         return order, None
     if model.hailo_builds:
         if not runnable_archs(accelerator):
             return [], f'{model.name} only has a Hailo version and this OWL has no working Hailo'
-        # Only a Hailo-8L gets here: it can't run a hailo8 build
-        return [], (f'{model.name} has no version this {chip} can run: '
-                    f'it needs a Hailo-8L version or a CPU version')
+        # Only an OWL that loads hailo8l builds gets here: it can't run a hailo8 build
+        return [], f'{model.name} needs a Hailo-8L version or a CPU version'
     return [], f'{model.name} has nothing this OWL can run'
 
 
@@ -441,7 +476,8 @@ def delete_refusal(name, running=None, configured=None):
 
 
 def model_warning(model, accelerator):
-    """needs_8l_build when a Hailo-8L can't run any of the model's Hailo builds."""
+    """needs_8l_build when an OWL that loads Hailo-8L builds can't run any of
+    the model's Hailo builds."""
     if accelerator == 'hailo8l' and model.hailo_builds and not best_hailo_build(model, accelerator):
         return NEEDS_8L_BUILD
     return None
@@ -497,15 +533,23 @@ def class_names(model, build, num_classes=0, pt_names=None):
     metadata.yaml (NCNN), the .pt's own names (pt_names(path) -> list, only
     when given: it needs ultralytics), labels.txt in the Hailo folder. A list
     whose length differs from the HEF's class count is skipped. None found:
-    the caller numbers the classes and targets them all."""
+    the caller numbers the classes and targets them all.
+
+    A metadata.yaml the OWL wrote is a copy of the other sources, so the .json
+    and the other builds come before it, and numbered classes are not names."""
     folder = build.path if build.path.is_dir() else None
+    copied = folder is not None and _owl_wrote(folder)
+    if copied and not num_classes:
+        num_classes = hef_info(_hef_in(folder)).num_classes
     sources = []
-    if folder:
-        sources.append(lambda: read_metadata(folder).get('names'))
+    if folder and not copied:
+        sources.append(lambda: _real_names(folder))
     sources.append(lambda: model.sidecar.get('classes'))
     for other in model.builds:
         if other is not build and other.path.is_dir():
-            sources.append(lambda o=other: read_metadata(o.path).get('names'))
+            sources.append(lambda o=other: _real_names(o.path))
+    if copied:
+        sources.append(lambda: _real_names(folder))
     if pt_names:
         for other in model.builds:
             if other.kind == 'pt':
@@ -534,14 +578,30 @@ def numbered_names(num_classes):
     return [f'class {i}' for i in range(max(1, num_classes))]
 
 
+def _real_names(folder):
+    """The names in folder/metadata.yaml, or None when the OWL only numbered them."""
+    names = read_metadata(folder).get('names')
+    if names and _owl_wrote(folder) and names == numbered_names(len(names)):
+        return None
+    return names
+
+
 def adopt_bare_hefs(models_dir, runner=None, pt_names=None):
     """Move each bare models/<x>.hef into models/<x>_hailo_model/ with a
     metadata.yaml, so Ultralytics loads it like an export. Returns the new
-    folders. Logged: it moves a file the user put there."""
+    folders. Logged: it moves a file the user put there.
+
+    Folders adopted earlier get class names that have turned up since (a .json
+    or another build added after the .hef)."""
     models_dir = Path(models_dir)
     adopted = []
     for model in scan(models_dir, runner):
         for build in model.builds:
+            if build.kind == 'hailo' and _owl_wrote(build.path):
+                names, _warning = class_names(model, build, pt_names=pt_names)
+                if names and _rename_classes(build.path, names):
+                    logger.info(f'Class names for {build.name} updated ({len(names)} classes)')
+                continue
             if build.kind != 'hef':
                 continue
             folder = models_dir / f'{build.path.stem}{HAILO_FOLDER_SUFFIX}'
@@ -653,13 +713,14 @@ def add_upload(dest_dir, src_path, filename, budget_gb=None, floor_gb=0,
         build = classify(staging / filename)
         if accelerator is not None and build.arch and build.arch not in runnable_archs(accelerator):
             shutil.rmtree(staging, ignore_errors=True)
-            raise ValueError(f'This file is built for the {CHIP_NAMES.get(build.arch, build.arch)} '
-                             f'and cannot run on this {CHIP_NAMES.get(accelerator, "OWL")}. '
+            raise ValueError(f'Built for the {CHIP_NAMES.get(build.arch, build.arch)}. '
                              f'Upload a Hailo-8L version.')
+        # An upload replaces the version it is named after, as a zip does
+        target = dest_dir / f'{stem}{HAILO_FOLDER_SUFFIX}'
+        shutil.rmtree(target, ignore_errors=True)
         os.replace(staging / filename, dest_dir / filename)
         shutil.rmtree(staging, ignore_errors=True)
-        folder = adopt_bare_hefs(dest_dir)
-        target = next((f for f in folder if f.name.startswith(stem)), dest_dir / f'{stem}{HAILO_FOLDER_SUFFIX}')
+        adopt_bare_hefs(dest_dir)
         build = classify(target)
     else:
         kind = check_model_zip(src_path)
@@ -683,8 +744,7 @@ def add_upload(dest_dir, src_path, filename, budget_gb=None, floor_gb=0,
         if (hef_file and accelerator is not None and arch
                 and arch not in runnable_archs(accelerator)):
             shutil.rmtree(staging, ignore_errors=True)
-            raise ValueError(f'This model is built for the {CHIP_NAMES.get(arch, arch)} '
-                             f'and cannot run on this {CHIP_NAMES.get(accelerator, "OWL")}. '
+            raise ValueError(f'Built for the {CHIP_NAMES.get(arch, arch)}. '
                              f'Upload a Hailo-8L version.')
         if target.exists():
             shutil.rmtree(target)

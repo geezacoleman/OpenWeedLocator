@@ -63,7 +63,7 @@ function initDashboardControls() {
             const fn = isOn ? stopAllNozzles : startAllNozzles;
             fn()
                 .then(() => updateSystemStats())
-                .catch(err => showNotification('Error', err.message || 'Nozzle action failed', 'error'));
+                .catch(err => showNotification('Error', err.message || 'Output action failed', 'error'));
         });
     }
 
@@ -497,38 +497,38 @@ function setTrackParams(params, label) {
    -------------------------------------------------------------------------- */
 
 function startAllNozzles() {
-    showNotification('Info', 'Turning all nozzles ON...', 'info');
+    showNotification('Info', 'Turning all outputs on...', 'info');
 
     return apiRequest('/api/nozzles/all-on', { method: 'POST' })
         .then(response => response.json())
         .then(data => {
             if (data.success) {
-                showNotification('Warning', 'All nozzles ON, detection disabled', 'warning');
+                showNotification('Warning', 'All outputs on, detection off', 'warning');
                 updateSystemStats();
             } else {
-                throw new Error(data.message || 'Failed to turn on nozzles');
+                throw new Error(data.message || 'Could not turn outputs on');
             }
         })
         .catch(error => {
-            showNotification('Error', error.message || 'Failed to turn on nozzles', 'error');
+            showNotification('Error', error.message || 'Could not turn outputs on', 'error');
         });
 }
 
 function stopAllNozzles() {
-    showNotification('Info', 'Turning all nozzles OFF...', 'info');
+    showNotification('Info', 'Turning all outputs off...', 'info');
 
     return apiRequest('/api/nozzles/all-off', { method: 'POST' })
         .then(response => response.json())
         .then(data => {
             if (data.success) {
-                showNotification('Success', 'All nozzles OFF', 'success');
+                showNotification('Success', 'All outputs off', 'success');
                 updateSystemStats();
             } else {
-                throw new Error(data.message || 'Failed to turn off nozzles');
+                throw new Error(data.message || 'Could not turn outputs off');
             }
         })
         .catch(error => {
-            showNotification('Error', error.message || 'Failed to turn off nozzles', 'error');
+            showNotification('Error', error.message || 'Could not turn outputs off', 'error');
         });
 }
 

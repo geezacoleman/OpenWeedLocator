@@ -102,8 +102,8 @@ const Painter = (function () {
             '    <input type="range" class="painter-sens-slider" min="0" max="100" step="1" value="50">' +
             '  </div>' +
             '  <div class="painter-swatch-wrap" style="display:none">' +
-            '    <span class="painter-label">Sprayed colours <b class="painter-coverage"></b></span>' +
-            '    <img class="painter-swatch" alt="Colours this profile sprays" draggable="false">' +
+            '    <span class="painter-label">Targeted colours <b class="painter-coverage"></b></span>' +
+            '    <img class="painter-swatch" alt="Colours this profile targets" draggable="false">' +
             '  </div>' +
             '  <div class="painter-counts"></div>' +
             '  <div class="painter-rail-spacer"></div>' +
@@ -456,7 +456,7 @@ const Painter = (function () {
             counts = data.counts || counts;
             _updateRail();
 
-            // "Sprayed colours" swatch — the LUT made visible
+            // "Targeted colours" swatch — the LUT made visible
             if (data.swatch) {
                 els.swatchImg.src = 'data:image/png;base64,' + data.swatch;
                 els.coverage.textContent = (typeof data.coverage === 'number')
@@ -494,7 +494,7 @@ const Painter = (function () {
         } else if (counts.background < counts.required) {
             _setHint('Now paint background: soil, stubble, shadows.');
         } else {
-            _setHint('Orange shows what would be sprayed. Adjust sensitivity or keep painting.');
+            _setHint('Orange shows what would be targeted. Adjust sensitivity or keep painting.');
         }
     }
 

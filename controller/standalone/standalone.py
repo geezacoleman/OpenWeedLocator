@@ -586,8 +586,8 @@ class OWLDashboard:
                 if isinstance(result, dict) and not result.get('success', True):
                     return jsonify(result), 500
                 return jsonify({'success': True,
-                                'message': 'Calibrating white balance. Keep bare soil '
-                                           'or a grey card in view for a few seconds.'})
+                                'message': 'Calibrating white balance. Hold the '
+                                           'white card still for a few seconds.'})
             except Exception as e:
                 self.logger.error(f"Error starting white balance calibration: {e}")
                 return jsonify({'success': False, 'error': str(e)}), 500
@@ -727,14 +727,14 @@ class OWLDashboard:
                 return jsonify({'success': False, 'error': 'MQTT not connected'}), 500
             result = self.mqtt_client.set_detection_mode(2)
             return _command_response(
-                result, "All nozzles ON via dashboard (blanket mode)")
+                result, "All outputs on via dashboard")
 
         @self.app.route('/api/nozzles/all-off', methods=['POST'])
         def nozzles_all_off():
             if not self.mqtt_client:
                 return jsonify({'success': False, 'error': 'MQTT not connected'}), 500
             result = self.mqtt_client.set_detection_mode(1)
-            return _command_response(result, "All nozzles OFF via dashboard")
+            return _command_response(result, "All outputs off via dashboard")
 
         @self.app.route('/api/nozzles/hold', methods=['POST'])
         def nozzles_hold():
@@ -752,7 +752,7 @@ class OWLDashboard:
             except (TypeError, ValueError):
                 return jsonify({'success': False, 'error': 'ms must be a number'}), 400
             result = self.mqtt_client.hold_spray(ms)
-            return _command_response(result, f"Hold to spray ({ms} ms) via dashboard")
+            return _command_response(result, f"Hold outputs on ({ms} ms) via dashboard")
 
         @self.app.route('/api/nozzles/test', methods=['POST'])
         def nozzles_test():
@@ -765,14 +765,14 @@ class OWLDashboard:
             relays = data.get('relays') or []
             if not isinstance(relays, list) or not all(
                     isinstance(r, int) and not isinstance(r, bool) for r in relays):
-                return jsonify({'success': False, 'error': 'relays must be a list of nozzle numbers'}), 400
+                return jsonify({'success': False, 'error': 'relays must be a list of output numbers'}), 400
             try:
                 duration_ms = int(data.get('duration_ms', 10000))
             except (TypeError, ValueError):
                 return jsonify({'success': False, 'error': 'duration_ms must be a number'}), 400
             result = self.mqtt_client._send_command(
                 'test_nozzles', value={'relays': relays, 'duration_ms': duration_ms})
-            return _command_response(result, f"Nozzle test {relays} via dashboard")
+            return _command_response(result, f"Output test {relays} via dashboard")
 
         @self.app.route('/api/tracking/set', methods=['POST'])
         def set_tracking():

@@ -163,7 +163,7 @@ const Shell = (function () {
         const ok = await UI().confirm({
             title: shut ? 'Shut down this OWL?' : 'Restart this OWL?',
             body: shut ? 'Recording stops first. Wait 30 seconds after the lights go out before you switch off the power.'
-                       : 'Spraying and recording stop until it is back, about a minute.',
+                       : 'Detection and recording stop. Back in about a minute.',
             ok: shut ? 'Shut down' : 'Restart', okClass: shut ? 'stop' : 'navy', countdown: shut ? 3 : 0,
         });
         if (!ok) return;
@@ -200,8 +200,8 @@ const Shell = (function () {
         let state = ['idle', 'Ready'];
         if (!d.owl_running) state = ['idle', 'Stopped'];
         else if (d.fault) state = ['bad', 'Fault'];
-        else if (blanket) state = ['', 'Blanket spray'];
-        else if (detecting) state = ['', 'Spraying'];
+        else if (blanket) state = ['', 'All outputs on'];
+        else if (detecting) state = ['', 'Detecting'];
         else if (recording) state = ['rec', 'Recording'];
         $('stateDot').className = 'ou-dot ' + state[0];
         $('stateText').textContent = state[1];
@@ -210,11 +210,11 @@ const Shell = (function () {
         UI().setSwitch($('detectSwitch'), detecting && !blanket, { go: detecting && !blanket });
         $('sprayHint').innerHTML = detecting && !blanket
             ? UI().joinSep([UI().MODE_LABELS[mode], typeof d.relay_num === 'number' ? d.relay_num + ' nozzles' : null])
-            : UI().esc(blanket ? 'Off while blanket spray is on' : 'Off');
+            : UI().esc(blanket ? 'Off while all outputs are on' : 'Off');
         UI().setSwitch($('recordSwitch'), recording, { rec: true });
         renderRecordHint(d, recording);
         UI().setSwitch($('nozzleSwitch'), blanket, { go: blanket });
-        $('blanketHint').textContent = blanket ? 'Every nozzle is spraying' : 'Every nozzle on, detection off';
+        $('blanketHint').textContent = blanket ? 'Every output is on' : 'Every output on, detection off';
         UI().setSwitch($('trackingSwitch'), !!d.tracking_enabled);
         $('liveMode').textContent = UI().MODE_LABELS[mode];
         $('liveModeChip').textContent = UI().MODE_LABELS[mode];
@@ -312,11 +312,11 @@ const Shell = (function () {
     }
 
     const FAULT_ACTIONS = {
-        nozzles_off: 'Nozzles are off.',
-        blanket: 'Blanket spraying while spraying is switched on.',
-        spot_spray: 'Spot spraying continues.',
-        blanket_off: 'Blanket spray is off. Spot spraying continues.',
-        continue: 'Spraying continues.',
+        nozzles_off: 'Outputs are off.',
+        blanket: 'All outputs on while detection is switched on.',
+        spot_spray: 'Detection continues.',
+        blanket_off: 'Outputs follow detection again.',
+        continue: 'Detection continues.',
     };
     const BLOCKED = {
         no_drive: 'No USB drive found. Insert a drive and press Record again.',
@@ -394,9 +394,11 @@ const Shell = (function () {
         }, { pickedClasses: aiPicked, update: d.software_update || lastUpdate });
     }
 
+    // guardedFetch: Delete needs the device token, and a refusal (400) has to
+    // reach the screen in the OWL's own words
     function postJSON(url, body) {
-        return apiRequest(url, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+        return UI().guardedFetch(url, {
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
         }).then((r) => r.json()).then((res) => {
             if (!res.success) throw new Error(res.error || 'That did not work');
             return res;
@@ -417,12 +419,16 @@ const Shell = (function () {
         const form = new FormData();
         form.append('file', file);
         showNotification('AI models', 'Adding ' + file.name, 'info', 2500);
-        fetch('/api/models/upload', { method: 'POST', body: form }).then((r) => {
+        UI().guardedFetch('/api/models/upload', { body: form }).then((r) => {
             if (r.status === 413) throw new Error(UPLOAD_LIMIT_FIX);
             return r.json();
         }).then((res) => {
             if (!res.success) throw new Error(res.error || 'Could not add the model');
-            showNotification('AI models', 'Added ' + res.model + '. Choose it to use it.', 'success');
+            const ai = (last && last.ai) || {};
+            const inUse = (ai.models || []).some((m) => m.name === res.model && m.runs_on);
+            // New names or a new version count once the model loads again
+            if (inUse) setModel(res.model);
+            else showNotification('AI models', 'Added ' + res.model + '. Choose it to use it.', 'success');
         }).catch((e) => showNotification('AI models', e.message, 'error'));
     }
 
@@ -453,7 +459,7 @@ const Shell = (function () {
     async function setupHailo() {
         const ok = await UI().confirm({
             title: 'Set up the Hailo on this OWL?',
-            body: 'Installs the Hailo driver and AI, then restarts. Takes 20 minutes or more and needs internet. Spraying keeps working meanwhile.',
+            body: 'Installs the Hailo driver and AI, then restarts. Takes 20 minutes or more and needs internet. Detection keeps working meanwhile.',
             ok: 'Set up Hailo',
         });
         if (!ok) return;
@@ -499,7 +505,7 @@ const Shell = (function () {
     async function installAI() {
         const ok = await UI().confirm({
             title: 'Install AI on this OWL?',
-            body: 'Downloads about 2 GB and takes 20 minutes or more. Use Wi-Fi or a phone hotspot. Spraying keeps working on colour detection.',
+            body: 'Downloads about 2 GB and takes 20 minutes or more. Use Wi-Fi or a phone hotspot. Colour detection keeps working.',
             ok: 'Install AI',
         });
         if (!ok) return;
@@ -532,7 +538,7 @@ const Shell = (function () {
         const u = lastUpdate || {};
         const running = u.status && ['idle', 'complete', 'rolled_back', 'error'].indexOf(u.status) === -1;
         $('updateBtn').disabled = !!running;
-        $('updateMeta').textContent = running ? 'Updating. The OWL restarts when it is done.'
+        $('updateMeta').textContent = running ? 'Updating. OWL will restart when done.'
             : u.status === 'complete' ? 'Updated' + (u.to ? ' to ' + u.to.slice(0, 7) : '')
             : u.status === 'rolled_back' || u.status === 'error' ? 'Did not finish: ' + (u.error || 'rolled back')
             : (d && d.git_branch ? 'Branch ' + d.git_branch + '. Needs internet.' : 'Needs internet');
@@ -598,10 +604,10 @@ const Shell = (function () {
         }).catch((e) => { showNotification('Camera', e.message, 'error'); loadCamera(); });
     }
 
-    // ---------- spray timing geometry (Test nozzles panel) ----------
+    // ---------- spray timing geometry (Test outputs panel) ----------
     // Nozzle distance behind the camera and spray length: what travel
     // timing is worked out from when the OWL has a GPS speed.
-    const OFFSET_UNSET = '<b>Nozzle distance not set.</b> Sprays are timed for nozzles 30 cm behind the camera. ';
+    const OFFSET_UNSET = '<b>Output distance not set.</b> Timing assumes outputs 30 cm behind the camera. ';
     let offsetStep = null;
     let lengthStep = null;
 
@@ -612,16 +618,16 @@ const Shell = (function () {
         }).then((r) => r.json()).then((res) => {
             if (!res.success) throw new Error(res.error || 'Could not save');
             if (res.rejected && res.rejected[key]) throw new Error(res.rejected[key]);
-        }).catch((e) => showNotification('Spray timing', e.message, 'error'));
+        }).catch((e) => showNotification('Actuation timing', e.message, 'error'));
     }
 
     function initGeometry() {
         offsetStep = UI().stepper($('nozzleOffset'), {
-            value: null, min: 0, max: 200, step: 1, unit: 'cm', label: 'Nozzles behind the camera (cm)', settleMs: 400,
+            value: null, min: 0, max: 200, step: 1, unit: 'cm', label: 'Outputs behind the camera (cm)', settleMs: 400,
             onChange: (val) => sendGeometry('offset_cm', val),
         });
         lengthStep = UI().stepper($('sprayLength'), {
-            value: null, min: 2, max: 50, step: 1, unit: 'cm', label: 'Spray length (cm)', settleMs: 400,
+            value: null, min: 2, max: 50, step: 1, unit: 'cm', label: 'Actuation length (cm)', settleMs: 400,
             onChange: (val) => sendGeometry('actuation_length_cm', val),
         });
     }
@@ -639,7 +645,7 @@ const Shell = (function () {
         // The distance can always be entered (set it on the bench, before a
         // fix); spray length only matters once there is a speed
         const noSpeed = typeof d.speed_kmh !== 'number';
-        const why = 'Used when the OWL has a GPS speed. Without one it uses its fixed spray time and delay.';
+        const why = 'Used when the OWL has a GPS speed. Without one it uses its fixed actuation time and delay.';
         UI().stepOff($('sprayLength'), noSpeed && typeof d.actuation_length_cm === 'number', why);
         // Asked up front on a unit that can time sprays from travel speed
         UI().askNozzleDistance({
@@ -647,7 +653,7 @@ const Shell = (function () {
             spraying: !!d.detection_enable || d.detection_mode === 2,
             value: d.offset_cm,
             save: (cm) => sendGeometry('offset_cm', cm).then(() => {
-                showNotification('Spray timing', 'Nozzle distance saved: ' + cm + ' cm', 'success', 2500);
+                showNotification('Actuation timing', 'Output distance saved: ' + cm + ' cm', 'success', 2500);
                 updateSystemStats();
             }),
         });
@@ -673,7 +679,7 @@ const Shell = (function () {
         // One nozzle at a time, or each in turn (the OWL stops each test itself)
         nozzleTester = UI().nozzleTest($('nozzleTest'), {
             owls: () => (last.owl_running ? [{
-                id: 'owl', name: 'Nozzles',
+                id: 'owl', name: 'Outputs',
                 relays: typeof last.relay_num === 'number' && last.relay_num > 0 ? last.relay_num : null,
                 busy: !!last.detection_enable || last.detection_mode === 2,
             }] : []),
@@ -694,7 +700,7 @@ const Shell = (function () {
             setTrackParams(UI().TRACK_PRESETS[b.dataset.stability], 'Track stability ' + b.textContent.toLowerCase());
         }));
         trackPersistStep = UI().stepper($('trackPersist'), {
-            value: null, min: 0, max: 15, step: 1, label: 'Spray a lost weed for (frames)', settleMs: 400,
+            value: null, min: 0, max: 15, step: 1, label: 'Keep acting on a lost weed for (frames)', settleMs: 400,
             onChange: (v) => setTrackParams({ detection_persist_frames: String(v) }),
         });
         trackBufferStep = UI().stepper($('trackBuffer'), {
@@ -725,10 +731,10 @@ const Shell = (function () {
     function initMaintenance() {
         $('openMessages').addEventListener('click', () => { if (typeof showNotificationPanel === 'function') showNotificationPanel(); });
         $('restartService').addEventListener('click', async () => {
-            if (await UI().confirm({ title: 'Restart detection?', body: 'Spraying stops for about 20 seconds.', ok: 'Restart' })) restartService();
+            if (await UI().confirm({ title: 'Restart detection?', body: 'Detection stops when it restarts.', ok: 'Restart' })) restartService();
         });
         $('updateBtn').addEventListener('click', async () => {
-            const ok = await UI().confirm({ title: 'Update the OWL software?', body: 'Needs internet. Spraying stops while it installs and the OWL restarts. A failed update rolls back.', ok: 'Update' });
+            const ok = await UI().confirm({ title: 'Update the OWL software?', body: 'Needs internet. Detection stops when OWL restarts. A failed update rolls back.', ok: 'Update' });
             if (!ok) return;
             try {
                 const res = await UI().guardedFetch('/api/settings/update/start', {

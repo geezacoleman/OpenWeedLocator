@@ -36,7 +36,7 @@ function toggleMainDetection() {
     if (globalDetectionEnabled) {
         globalDetectionEnabled = false;
         sendCommand(target, 'toggle_detection', false);
-        showToast('Spraying off on ' + scopeName(), 'info');
+        showToast('Detection off: ' + scopeName(), 'info');
     } else {
         // Starting detection turns blanket spraying off first
         if (globalNozzlesActive) {
@@ -45,7 +45,7 @@ function toggleMainDetection() {
         }
         globalDetectionEnabled = true;
         sendCommand(target, 'toggle_detection', true);
-        showToast('Spraying on ' + scopeName(), 'success');
+        showToast('Detection on: ' + scopeName(), 'success');
     }
     if (typeof Shell !== 'undefined') Shell.render();
 }
@@ -214,12 +214,12 @@ function toggleAllNozzles() {
     if (globalNozzlesActive) {
         globalNozzlesActive = false;
         sendCommand(target, 'toggle_all_nozzles', false);
-        showToast('Blanket spray off', 'info');
+        showToast('All outputs off', 'info');
     } else {
         globalNozzlesActive = true;
         globalDetectionEnabled = false;
         sendCommand(target, 'toggle_all_nozzles', true);
-        showToast('Blanket spray on ' + scopeName() + ', detection off', 'warning');
+        showToast('All outputs on: ' + scopeName() + ', detection off', 'warning');
     }
     if (typeof Shell !== 'undefined') Shell.render();
 }

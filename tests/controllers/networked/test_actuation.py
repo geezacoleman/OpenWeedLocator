@@ -236,12 +236,12 @@ class TestStretchAndSpeedWarning:
         from utils.actuation import speed_warning
         # 10 km/h, 150 ms lag, 30 cm offset: 42 ms late, about 12 cm
         message = speed_warning(10.0, 10, 30, lag_s=0.15, late_s=0.042)
-        assert message == 'Sprays landing about 12 cm late. Slow to 7 km/h'
+        assert message == 'Outputs switching about 12 cm late. Slow to 7 km/h'
 
     def test_late_sprays_with_no_offset_suggest_moving_nozzles(self):
         from utils.actuation import speed_warning
         message = speed_warning(10.0, 10, 0, lag_s=0.1, late_s=0.1)
-        assert 'Move the nozzles further back' in message
+        assert 'Move the outputs further back' in message
 
     @pytest.mark.parametrize('speed', [None, 0.0, 0.3])
     def test_no_warning_without_speed(self, speed):

@@ -195,8 +195,12 @@ agent/sessions/
 custom_algorithms/
 
 # model files unless explicitly excluded
-/models/*.pt
-/models/*.zip
+# Models and their class names are the owner's: only these two are ours
+/models/*
+!/models/README.md
+!/models/labels.txt
+*.hef
+hailo_report.json
 
 # Internal design docs (not for public repo)
 claude_docs/

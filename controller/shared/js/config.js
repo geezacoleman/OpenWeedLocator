@@ -15,12 +15,12 @@ const CONFIG_FIELD_DEFS = {
         'algorithm': { type: 'select', options: ['exhsv', 'exg', 'hsv', 'lut', 'gog', 'gog-hybrid'], help: 'Detection algorithm' },
         'input_file_or_directory': { type: 'text', help: 'Leave empty for camera input' },
         'relay_num': { type: 'select', options: ['1', '2', '4', '8', '12', '16'], help: 'Number of relays' },
-        'actuation_duration': { type: 'number', step: 0.01, min: 0.01, max: 2.0, help: 'Spray duration in seconds' },
+        'actuation_duration': { type: 'number', step: 0.01, min: 0.01, max: 2.0, help: 'Actuation duration in seconds' },
         'delay': { type: 'number', step: 0.01, min: 0, max: 5.0, help: 'Delay before actuation' },
         'actuation_zone': { type: 'number', min: 1, max: 100, help: 'Legacy bottom-anchored zone (%). Use actuation_top/bottom instead.' },
         'actuation_top': { type: 'number', step: 0.01, min: 0, max: 1.0, help: 'Actuation band top (fraction of cropped height; 0 = top)' },
         'actuation_bottom': { type: 'number', step: 0.01, min: 0, max: 1.0, help: 'Actuation band bottom (fraction of cropped height; 1 = bottom)' },
-        'on_error': { type: 'select', options: ['off', 'on'], help: 'Nozzles on a fault (camera lost, control lost). off: all nozzles off. on: blanket spray while spraying is switched on. The fault is always shown.' }
+        'on_error': { type: 'select', options: ['off', 'on'], help: 'Outputs on a fault (camera lost, control lost). off: all outputs off. on: all outputs on while detection is switched on. The fault is always shown.' }
     },
     'MQTT': {
         'enable': { type: 'boolean', help: 'Enable MQTT communication' },
@@ -64,7 +64,7 @@ const CONFIG_FIELD_DEFS = {
         'min_detection_area_percent': { type: 'number', step: 0.001, min: 0, max: 5, help: 'Min weed size as % of the detection frame (canonical key)' },
         'invert_hue': { type: 'boolean' },
         'lut_profile': { type: 'text', help: 'Active painted LUT profile (set via the weed painter)' },
-        'lut_sensitivity': { type: 'number', min: 0, max: 100, help: 'LUT detection sensitivity (higher sprays more)' }
+        'lut_sensitivity': { type: 'number', min: 0, max: 100, help: 'LUT detection sensitivity (higher targets more)' }
     },
     'GreenOnGreen': {
         'model_path': { type: 'text', help: 'models (pick automatically), or one model: models/weeds-v3' },
@@ -120,10 +120,10 @@ const CONFIG_FIELD_DEFS = {
         'track_save_directory': { type: 'text', help: 'Directory for GPS track files' }
     },
     'Actuation': {
-        'actuation_duration': { type: 'number', step: 0.01, min: 0.01, max: 5.0, help: 'Spray duration in seconds' },
+        'actuation_duration': { type: 'number', step: 0.01, min: 0.01, max: 5.0, help: 'Actuation duration in seconds' },
         'delay': { type: 'number', step: 0.01, min: 0, max: 5.0, help: 'Delay before actuation' },
-        'actuation_length_cm': { type: 'number', min: 1, max: 100, help: 'Spray zone length in cm' },
-        'offset_cm': { type: 'number', min: 0, max: 200, help: 'Nozzle offset from camera in cm' },
+        'actuation_length_cm': { type: 'number', min: 1, max: 100, help: 'Actuation zone length in cm' },
+        'offset_cm': { type: 'number', min: 0, max: 200, help: 'Output offset from camera in cm' },
         'speed_avg_window': { type: 'number', step: 0.5, min: 1, max: 30, help: 'GPS speed averaging window in seconds' },
         'min_speed_kmh': { type: 'number', step: 0.5, min: 0.5, max: 10, help: 'Below this GPS speed the rig counts as stationary and the fixed duration and delay apply' }
     },
@@ -448,8 +448,9 @@ function createAwbCalibrateRow() {
         '<button type="button" class="btn-primary btn-lg awb-calibrate-btn"></button>' +
         '<span class="awb-readout"></span>' +
         '</div>' +
-        '<span class="field-help">Point the camera at bare soil or a grey card, then tap. ' +
-        'Auto white balance is sampled and locked as manual gains so colours stay fixed for detection.</span>';
+        '<span class="field-help">Hold plain white paper or a grey card in front of the camera so it fills ' +
+        'the middle of the picture, then tap. The colour is measured from the card and locked, so it ' +
+        'stays fixed for detection. With no card in view the automatic setting is locked.</span>';
     const btn = row.querySelector('.awb-calibrate-btn');
     btn.disabled = !canCalibrate || running;
     btn.textContent = running ? 'Calibrating' : 'Calibrate white balance';
@@ -467,10 +468,16 @@ function createAwbCalibrateRow() {
 function _formatAwbReadout(camera, calib) {
     const parts = [];
     if (calib && calib.status === 'running') {
-        return 'Calibrating. Keep soil or a grey card in view.';
+        return 'Calibrating. Hold the card still.';
     }
     if (calib && calib.status === 'error' && calib.error) {
         parts.push('Calibration failed: ' + calib.error);
+    }
+    if (calib && calib.status === 'complete' && calib.method === 'card') {
+        parts.push('Locked from the white card');
+    }
+    if (calib && calib.status === 'complete' && calib.method === 'auto') {
+        parts.push('No white card seen, automatic setting locked');
     }
     if (camera && camera.awb_mode) {
         let line = 'Mode ' + camera.awb_mode;

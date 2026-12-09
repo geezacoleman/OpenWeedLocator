@@ -159,7 +159,7 @@ function lutCurrentSensitivity() {
         ? configParams.lut_sensitivity.value : 50;
 }
 
-/* "Sprayed colours" strip for the selected profile — refetched only when
+/* "Targeted colours" strip for the selected profile — refetched only when
    the (profile, sensitivity) pair actually changes, not on every poll. */
 var lutSwatchKey = '';
 var lutSwatchObjectUrl = null;

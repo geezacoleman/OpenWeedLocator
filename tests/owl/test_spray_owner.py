@@ -342,22 +342,69 @@ class DeadCamera:
         pass
 
 
+def lose_the_camera(instance, monkeypatch, camera, wait_s=0.6):
+    """Run the loop with a camera that gives no frames. -> re-open count."""
+    instance.input_file_or_directory = None
+    instance.cam = camera
+    monkeypatch.setattr(owl_module, 'CAMERA_REOPEN_S', 0.0)
+    monkeypatch.setattr(owl_module, 'CAMERA_RESTART_AFTER_S', wait_s)
+    reopens = []
+    monkeypatch.setattr(instance, '_reopen_camera', lambda: reopens.append(1) or False)
+    return reopens
+
+
 @pytest.mark.allow_errors
 def test_camera_lost_under_on_error_off_retries_then_exits_non_zero(owl_factory, config_factory,
                                                                      input_dir, monkeypatch):
     instance = build(owl_factory, config_factory, input_dir)
     press(instance, 'set_detection_enable', True)
-    instance.input_file_or_directory = None
-    instance.cam = DeadCamera()
-    monkeypatch.setattr(owl_module, 'CAMERA_REOPEN_S', 0.0)
-    reopens = []
-    monkeypatch.setattr(instance, '_reopen_camera', lambda: reopens.append(1) or False)
+    reopens = lose_the_camera(instance, monkeypatch, DeadCamera())
 
     with pytest.raises(SystemExit) as exit_info:
         instance.hoot()
     assert exit_info.value.code == 1, 'systemd must see a failure and restart the OWL'
-    assert len(reopens) == owl_module.CAMERA_REOPEN_ATTEMPTS
+    assert reopens, 'a camera that cannot restart itself is opened again'
     assert mode(instance) == 'off'
+
+
+@pytest.mark.allow_errors
+def test_a_camera_that_restarts_itself_is_not_opened_again(owl_factory, config_factory,
+                                                           input_dir, monkeypatch):
+    class SelfRestartingCamera(DeadCamera):
+        def restarts_itself(self):
+            return True
+
+    instance = build(owl_factory, config_factory, input_dir)
+    press(instance, 'set_detection_enable', True)
+    reopens = lose_the_camera(instance, monkeypatch, SelfRestartingCamera())
+
+    with pytest.raises(SystemExit) as exit_info:
+        instance.hoot()
+    assert exit_info.value.code == 1, 'still restarts the OWL when the camera stays away'
+    assert reopens == []
+
+
+@pytest.mark.allow_errors
+def test_camera_lost_under_on_error_on_never_exits(owl_factory, config_factory, input_dir, monkeypatch):
+    class DeadThenInterrupted(DeadCamera):
+        def read_with_metadata(self):
+            self.calls += 1
+            if self.calls > 25:      # well past the wait an on_error = off OWL exits after
+                raise KeyboardInterrupt
+            return None, None
+
+    instance = build(owl_factory, config_factory, input_dir, extra=[('System', 'on_error', 'on')])
+    press(instance, 'set_detection_enable', True)
+    reopens = lose_the_camera(instance, monkeypatch, DeadThenInterrupted(), wait_s=0.2)
+    seen = []
+    real_stop = instance.stop
+    monkeypatch.setattr(instance, 'stop', lambda exit_code=0: (seen.append((exit_code, mode(instance))),
+                                                               real_stop(exit_code))[1])
+    with pytest.raises(SystemExit) as exit_info:
+        instance.hoot()
+    assert exit_info.value.code == 0, 'only the interrupt ended the run'
+    assert seen == [(0, 'blanket')], 'all outputs stayed on while the camera was away'
+    assert len(reopens) > 1, 'and the camera was tried again and again'
 
 
 def test_stop_turns_the_nozzles_off_before_anything_slow(owl_factory, config_factory, input_dir):
@@ -457,3 +504,34 @@ def test_frame_age_is_published(owl_factory, config_factory, input_dir):
     instance.cam = Cam()
     age = instance.get_system_stats()['last_frame_age_s']
     assert 2.0 <= age <= 4.0
+
+
+def test_a_camera_that_will_not_close_does_not_stop_the_restart(owl_factory, config_factory,
+                                                                input_dir, monkeypatch):
+    """Seen on a CM5 with the sensor gone: the close hung, so the process that
+    had logged "exiting so systemd restarts the OWL" never ended."""
+    import threading
+    import owl as owl_module
+    instance = owl_factory(config_factory(), input_file_or_directory=str(input_dir))
+    release = threading.Event()
+
+    class StuckCamera:
+        def stop(self):
+            release.wait(30)
+
+    instance.cam = StuckCamera()
+    monkeypatch.setattr(owl_module, 'CAMERA_CLOSE_S', 0.1)
+    ended = []
+
+    def end(code):
+        ended.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(owl_module.os, '_exit', end)
+    try:
+        with pytest.raises(SystemExit):
+            instance.stop(exit_code=1)
+    finally:
+        release.set()
+        instance.cam = None
+    assert ended == [1], 'ended with the failure code, so systemd restarts it'

@@ -138,13 +138,17 @@ HAILO_RETRY_S = 2.0
 # A Hailo model below this share of the camera rate for this long is 'slow'
 AI_SLOW_SHARE = 0.8
 AI_SLOW_AFTER_S = 10.0
-# The IMX296 and the Pi cameras run at 30 fps; the camera rate isn't configured
-AI_CAMERA_FPS = 30
-# A lost camera is re-opened in-process this often
+
+# The Pi camera stream restarts itself when frames stop (utils/video_manager.py).
+# Any other camera, or a Pi camera whose capture thread has died, is opened
+# again in-process this often
 CAMERA_REOPEN_S = 5.0
-# on_error = off: give up (exit non-zero, systemd restarts us) after this many
-# failed re-opens
-CAMERA_REOPEN_ATTEMPTS = 3
+# on_error = off: with no camera for this long, exit non-zero so systemd
+# restarts the OWL (a new process power-cycles the sensor). on_error = on
+# never exits: the outputs stay on and the camera is tried for as long as it takes
+CAMERA_RESTART_AFTER_S = 15.0
+# How long a shutdown waits for the camera to close (systemd allows 10 s in all)
+CAMERA_CLOSE_S = 5.0
 # Spraying faults raised by the watchdogs
 # No state-sync tick for this long. Generous on purpose: under on_error = off a
 # control_lost fault stops spraying until someone presses Start, so a busy CPU
@@ -328,6 +332,9 @@ class Owl:
         # Lux, ...) for dashboard state and the calibrate_awb command. Written
         # by the main loop only; other threads read the reference.
         self._last_camera_metadata = None
+        # The frame that metadata belongs to, as the camera gave it. The
+        # white-balance calibration measures a white card in it.
+        self._last_camera_frame = None
         # Shutter cap / gain limit for data collection at speed
         # (utils/exposure_governor.py). Off unless enabled in config or by
         # the controller's collect screen (set_capture_params).
@@ -1126,7 +1133,11 @@ class Owl:
             not a hung detector."""
             self._loop_busy = f'loading {algo}'
             try:
-                return _build_detector(algo, model_path)
+                detector = _build_detector(algo, model_path)
+                if algo in AI_ALGORITHMS:
+                    # What the screens show as chosen, in this model's words
+                    self._detect_classes_list = detector.named_classes(self._detect_classes_list)
+                return detector
             finally:
                 self._loop_busy = None
                 self._last_loop_at = time.monotonic() if self._last_loop_at is not None else None
@@ -1214,7 +1225,7 @@ class Owl:
                             self.logger.error(f'[AI] CPU build {cpu.name} did not load: {e}')
                 what = 'the Hailo is not responding' if on_hailo else 'the model stopped working'
                 message = (f'AI stopped: {what} and there is no CPU version to run. '
-                           f'Spraying follows the on error setting. ({error})')
+                           f'Outputs follow the on error setting. ({error})')
                 self._ai_running = None
                 self._set_ai_status('fault', message)
                 self._fault('ai_lost', message, detection_possible=False)
@@ -1313,13 +1324,15 @@ class Owl:
 
         dropped_frames = 0
         camera_lost_at = None
-        reopen_failures = 0
+        camera_reopened_at = None
         try:
             while True:
                 loop_start = time.time()
                 self._last_loop_at = time.monotonic()
                 self._check_sync_watchdog()
                 frame, camera_metadata = self.cam.read_with_metadata()
+                # Frame first: a reader that sees this metadata then finds its own frame
+                self._last_camera_frame = frame
                 self._last_camera_metadata = camera_metadata
                 if camera_metadata:
                     self._govern_exposure(camera_metadata)
@@ -1345,32 +1358,30 @@ class Owl:
                         time.sleep(0.05)
                         continue
                     if 'camera_lost' not in self._faults:
-                        camera_lost_at = time.monotonic()
+                        camera_lost_at = camera_reopened_at = time.monotonic()
                         self._fault('camera_lost',
                                     f'No frame from camera after {dropped_frames} '
                                     f'retries - camera disconnected?',
                                     detection_possible=False)
                     # The nozzles are whatever resolve() says: off, or blanket
                     # under on_error = on. Keep trying to get the camera back.
-                    if time.monotonic() - camera_lost_at >= CAMERA_REOPEN_S:
-                        camera_lost_at = time.monotonic()
-                        if self._reopen_camera():
-                            reopen_failures = 0
-                        else:
-                            reopen_failures += 1
-                            if self.on_error != 'on' and reopen_failures >= CAMERA_REOPEN_ATTEMPTS:
-                                self.logger.error(
-                                    f'[FAULT] camera_lost: {reopen_failures} re-opens failed, '
-                                    f'exiting so systemd restarts the OWL')
-                                self.stop(exit_code=1)
-                                break
+                    if self.on_error != 'on' and time.monotonic() - camera_lost_at >= CAMERA_RESTART_AFTER_S:
+                        self.logger.error(
+                            f'[FAULT] camera_lost: no camera for {CAMERA_RESTART_AFTER_S:g} s, '
+                            f'exiting so systemd restarts the OWL')
+                        self.stop(exit_code=1)
+                        break
+                    restarts_itself = getattr(self.cam, 'restarts_itself', None)
+                    if (not (restarts_itself and restarts_itself())
+                            and time.monotonic() - camera_reopened_at >= CAMERA_REOPEN_S):
+                        self._reopen_camera()
+                        camera_reopened_at = time.monotonic()
                     time.sleep(0.2)
                     continue
                 if dropped_frames:
                     self.logger.info(f'[INFO] Camera recovered after {dropped_frames} '
                                      f'dropped frame(s)')
                     dropped_frames = 0
-                    reopen_failures = 0
                     self._clear_fault('camera_lost')
 
                 # Reset tracker when detection toggled off
@@ -2070,6 +2081,7 @@ class Owl:
         self._relays_off_now()
         # The loop has ended: a slow shutdown is not a hung detector
         self._last_loop_at = None
+        camera_stuck = False
 
         def safe_stop(component, name, fallback_to_terminate=True):
             """
@@ -2139,9 +2151,13 @@ class Owl:
                 except Exception as e:
                     self.logger.warning(f"Error stopping dashboard controller: {e}")
 
-            # Stop camera
+            # Stop camera, on a worker: after the sensor drops off, closing it
+            # can hang for good, and only a new process gets the camera back
             if hasattr(self, 'cam') and self.cam:
-                safe_stop(self.cam, 'camera', fallback_to_terminate=False)
+                closer = threading.Thread(target=safe_stop, args=(self.cam, 'camera', False), daemon=True)
+                closer.start()
+                closer.join(timeout=CAMERA_CLOSE_S)
+                camera_stuck = closer.is_alive()
 
         except Exception as e:
             self.logger.error(f"Critical error during shutdown: {e}", exc_info=True)
@@ -2151,6 +2167,10 @@ class Owl:
                 self.logger.info("OWL shutdown complete")
             except Exception as log_error:
                 print(f"Failed to stop LogManager: {log_error}", file=sys.stderr)
+            if camera_stuck:
+                # sys.exit would wait for the camera's own threads
+                print('Camera did not close: ending the process', file=sys.stderr, flush=True)
+                os._exit(exit_code)
             sys.exit(exit_code)
 
     def _relays_off_now(self):
@@ -2519,7 +2539,8 @@ class Owl:
         models_dir, name = model_catalog.locate(self._model_path, home=home_dir())
         if models_dir.is_dir():
             try:
-                model_catalog.adopt_bare_hefs(models_dir)
+                from utils.greenongreen import pt_class_names
+                model_catalog.adopt_bare_hefs(models_dir, pt_names=pt_class_names)
             except OSError as e:
                 self.logger.warning(f'[AI] could not adopt bare .hef files: {e}')
         models = model_catalog.scan(models_dir)
@@ -2708,8 +2729,7 @@ class Owl:
         mode, reason = spray_mode.resolve(self._spray_inputs())
         if spray_mode.is_inhibit(reason):
             if self._spray_request != spray_mode.OFF:
-                self.logger.warning(f"Spraying stopped: {spray_mode.reason_text(reason)}. "
-                                    f"Press Start (or switch on again) to spray again.")
+                self.logger.warning(f"Detection stopped: {spray_mode.reason_text(reason)}.")
                 self._spray_request = spray_mode.OFF
                 self._spray_source = 'inhibit'
                 self._spray_stopped = reason
@@ -3498,7 +3518,10 @@ class Owl:
                 if self.gps_status_led:
                     self.gps_status_led.set_state(GPSLEDState.ERROR)
             except Exception as e:
-                if serial and isinstance(e, serial.SerialException):
+                if not self._gps_running:
+                    # Shutdown closed the port under this read: not an error
+                    pass
+                elif serial and isinstance(e, serial.SerialException):
                     self.logger.warning(f"Serial GPS connection failed: {e}")
                     if self.gps_status_led:
                         self.gps_status_led.set_state(GPSLEDState.ERROR)

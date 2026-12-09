@@ -145,7 +145,32 @@ class TestBuildOrder:
 
     def test_8l_with_only_a_hailo8_build_says_why(self, tmp_path):
         order, reason = mc.build_order(self.model(tmp_path, ('HAILO8',), cpu=False), 'hailo8l')
-        assert order == [] and 'Hailo-8L version' in reason
+        assert order == [] and reason == 'weeds needs a Hailo-8L version or a CPU version'
+
+    def test_8l_prefers_its_build_when_both_are_there(self, tmp_path):
+        # What a Hailo-8 held to Hailo-8L builds does with a model that has both
+        model = self.model(tmp_path, ('HAILO8L', 'HAILO8'))
+        order, reason = mc.build_order(model, 'hailo8l')
+        assert [b.arch for b in order] == ['hailo8l', 'cpu'] and reason is None
+        assert mc.model_warning(model, 'hailo8l') is None
+        assert [b.arch for b in mc.fleet_files(model, 'hailo8l')] == ['hailo8l', 'cpu']
+
+    def test_run_on_hailo_with_only_a_hailo8_build_on_an_8l(self, tmp_path):
+        model = self.model(tmp_path, ('HAILO8',))
+        order, reason = mc.build_order(model, 'hailo8l', run_on='hailo')
+        assert order == [] and reason == 'weeds needs a Hailo-8L version to run on the Hailo'
+        assert mc.run_on_refusal(model, 'hailo', 'hailo8l') == reason
+
+    def test_run_on_hailo_with_no_hailo_build(self, tmp_path):
+        order, reason = mc.build_order(self.model(tmp_path, ()), 'hailo8', run_on='hailo')
+        assert order == [] and reason == 'weeds has no Hailo version'
+
+    def test_default_model_skips_one_the_chip_cannot_load(self, tmp_path):
+        hailo_folder(tmp_path, 'a-heavy_h8_hailo_model', 'HAILO8')
+        hailo_folder(tmp_path, 'b-light_h8l_hailo_model', 'HAILO8L')
+        models = mc.scan(tmp_path)
+        assert mc.default_model(models, 'hailo8').name == 'a-heavy'
+        assert mc.default_model(models, 'hailo8l').name == 'b-light'
 
     def test_cpu_unit_runs_the_cpu_build(self, tmp_path):
         order, _ = mc.build_order(self.model(tmp_path), 'cpu')
@@ -237,6 +262,64 @@ class TestAdoptBareHef:
         [folder] = mc.adopt_bare_hefs(tmp_path)
         assert mc.read_metadata(folder)['names'] == ['class 0', 'class 1', 'class 2']
 
+    @pytest.mark.parametrize('add', [
+        lambda d: (d / 'w.json').write_text(json.dumps({'classes': ['weed', 'crop']})),
+        lambda d: ncnn_folder(d, 'w_ncnn_model', names=['weed', 'crop']),
+    ], ids=['json', 'ncnn'])
+    def test_names_added_after_the_hef_are_used(self, tmp_path, add):
+        hef(tmp_path / 'w.hef', classes=2)
+        [folder] = mc.adopt_bare_hefs(tmp_path)
+        before = (folder / 'metadata.yaml').read_text()
+        add(tmp_path)
+        assert mc.adopt_bare_hefs(tmp_path) == []
+        assert mc.read_metadata(folder)['names'] == ['weed', 'crop']
+        # Only the names change: the rest is what Ultralytics loads the HEF by
+        after = (folder / 'metadata.yaml').read_text()
+        assert after.partition('names:')[0] == before.partition('names:')[0]
+
+    def test_a_corrected_json_replaces_the_earlier_names(self, tmp_path):
+        hef(tmp_path / 'w.hef', classes=2)
+        (tmp_path / 'w.json').write_text(json.dumps({'classes': ['crop', 'weed']}))
+        [folder] = mc.adopt_bare_hefs(tmp_path)
+        (tmp_path / 'w.json').write_text(json.dumps({'classes': ['weed', 'crop']}))
+        mc.adopt_bare_hefs(tmp_path)
+        assert mc.read_metadata(folder)['names'] == ['weed', 'crop']
+
+    def test_names_from_the_pt_are_read_once(self, tmp_path):
+        hef(tmp_path / 'w.hef', classes=2)
+        (tmp_path / 'w.pt').write_bytes(b'pt')
+        [folder] = mc.adopt_bare_hefs(tmp_path)          # an upload: no ultralytics
+        reads = []
+
+        def pt_names(path):
+            reads.append(path.name)
+            return ['weed', 'crop']
+
+        mc.adopt_bare_hefs(tmp_path, pt_names=pt_names)
+        mc.adopt_bare_hefs(tmp_path, pt_names=pt_names)
+        assert mc.read_metadata(folder)['names'] == ['weed', 'crop']
+        assert reads == ['w.pt']
+
+    def test_names_of_the_wrong_length_are_not_used_and_warned_about(self, tmp_path):
+        hef(tmp_path / 'w.hef', classes=3)
+        [folder] = mc.adopt_bare_hefs(tmp_path)
+        (tmp_path / 'w.json').write_text(json.dumps({'classes': ['weed', 'crop']}))
+        mc.adopt_bare_hefs(tmp_path)
+        assert mc.read_metadata(folder)['names'] == ['class 0', 'class 1', 'class 2']
+        assert mc.summary(mc.scan(tmp_path), 'hailo8l')[0]['warning'] == mc.LABELS_MISMATCH
+
+    def test_numbered_classes_show_the_no_names_warning(self, tmp_path):
+        hef(tmp_path / 'w.hef', classes=3)
+        mc.adopt_bare_hefs(tmp_path)
+        assert mc.summary(mc.scan(tmp_path), 'hailo8l')[0]['warning'] == mc.NO_LABELS
+
+    def test_an_ultralytics_export_is_never_renamed(self, tmp_path):
+        folder = hailo_folder(tmp_path, 'w_hailo_model', names=('a', 'b'))
+        before = (folder / 'metadata.yaml').read_bytes()
+        (tmp_path / 'w.json').write_text(json.dumps({'classes': ['weed', 'crop']}))
+        mc.adopt_bare_hefs(tmp_path)
+        assert (folder / 'metadata.yaml').read_bytes() == before
+
     def test_never_overwrites_a_folder(self, tmp_path):
         hef(tmp_path / 'w.hef')
         (tmp_path / 'w_hailo_model').mkdir()
@@ -271,14 +354,28 @@ class TestUpload:
 
     def test_a_hailo8_build_is_refused_on_an_8l(self, tmp_path):
         src = zip_of(tmp_path / 'up.tmp', {'m.hef': parse_hef_text('HAILO8')})
-        with pytest.raises(ValueError, match='Hailo-8L version'):
+        with pytest.raises(ValueError, match=r'^Built for the Hailo-8\. Upload a Hailo-8L version\.$'):
             mc.add_upload(tmp_path / 'm', src, 'weeds.zip', accelerator='hailo8l')
         assert mc.scan(tmp_path / 'm') == []
+
+    def test_a_bare_hailo8_hef_is_refused_on_an_8l(self, tmp_path):
+        src = hef(tmp_path / 'up.tmp', 'HAILO8')
+        with pytest.raises(ValueError, match=r'^Built for the Hailo-8\. Upload a Hailo-8L version\.$'):
+            mc.add_upload(tmp_path / 'm', src, 'weeds_h8.hef', accelerator='hailo8l')
+        assert mc.scan(tmp_path / 'm') == [] and not list((tmp_path / 'm').iterdir())
 
     def test_bare_hef(self, tmp_path):
         src = hef(tmp_path / 'up.tmp')
         result = mc.add_upload(tmp_path / 'm', src, 'weeds_h8l.hef', accelerator='hailo8l')
         assert result['build'] == 'weeds_h8l_hailo_model'
+
+    def test_a_newer_hef_replaces_the_one_it_is_named_after(self, tmp_path):
+        models = tmp_path / 'm'
+        mc.add_upload(models, hef(tmp_path / 'up.tmp', classes=2), 'weeds.hef')
+        mc.add_upload(models, hef(tmp_path / 'up.tmp', classes=5), 'weeds.hef')
+        assert [p.name for p in models.iterdir()] == ['weeds_hailo_model']
+        assert mc.hef_info(models / 'weeds_hailo_model' / 'weeds.hef').num_classes == 5
+        assert len(mc.read_metadata(models / 'weeds_hailo_model')['names']) == 5
 
     def test_labels_json(self, tmp_path):
         src = tmp_path / 'up.tmp'

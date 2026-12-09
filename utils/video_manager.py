@@ -3,10 +3,12 @@ from socketserver import ThreadingMixIn
 from urllib.parse import urlparse
 
 import cv2
+import numpy as np
 import time
 import platform
 import subprocess
 
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Optional
 from threading import Thread, Event, Condition, Lock
 from utils.log_manager import LogManager
@@ -60,6 +62,43 @@ AWB_PRESET_ENUMS = {
     'fluorescent': 'Fluorescent',
     'indoor': 'Indoor',
 }
+
+
+def measure_white_card(frame):
+    """Is the middle of a BGR frame one plain, well-lit surface, and how far
+    is it from grey?
+
+    Returns (red, blue): green divided by red and green divided by blue over
+    the middle third, each 1.0 when the surface shows as neutral. Returns
+    None when the middle is a scene and not a plain surface, when a card does
+    not fill it, or when it is too dark or too bright to measure.
+
+    Used by the white-balance calibration: a white or grey card is measured
+    directly, so the result does not depend on the sensor tuning file.
+    """
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return None
+    height, width = frame.shape[:2]
+    if height < 48 or width < 48:
+        return None
+    middle = frame[height // 3: 2 * height // 3, width // 3: 2 * width // 3, :3]
+    small = cv2.resize(middle, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+    blocks = cv2.resize(small, (8, 8), interpolation=cv2.INTER_AREA)
+    # Too dark to measure, or green itself blown out. A red or blue channel
+    # at its limit is allowed: under a strong cast it starts there, and the
+    # calibration brings it down as it corrects.
+    if float(blocks.min()) < 20 or float(blocks[:, :, 1].max()) > 250:
+        return None
+    # Plain: nothing is left once each block's own level is taken out
+    detail = small - cv2.resize(blocks, (64, 64), interpolation=cv2.INTER_NEAREST)
+    if float(np.abs(detail).mean()) > 0.03 * float(small.mean()):
+        return None
+    # One colour: the blocks agree on how red and how blue they are
+    total = blocks.sum(axis=2)
+    if float((blocks[:, :, 2] / total).std()) > 0.015 or float((blocks[:, :, 0] / total).std()) > 0.015:
+        return None
+    blue, green, red = (float(blocks[:, :, channel].mean()) for channel in range(3))
+    return green / red, green / blue
 
 
 def build_awb_controls(awb_mode='auto', awb_red_gain=2.0, awb_blue_gain=2.0,
@@ -279,6 +318,10 @@ class WebcamStream:
             self.stream.release()
 
 
+# How long PiCamera2Stream waits for a frame before it restarts the stream
+FRAME_WAIT_S = 1.0
+
+
 class PiCamera2Stream:
     def __init__(self, src=0, resolution=(416, 320), exp_compensation=-2,
                  awb_mode='auto', awb_red_gain=2.0, awb_blue_gain=2.0,
@@ -293,6 +336,7 @@ class PiCamera2Stream:
         self.frame_metadata = None
         self.frame_available = False
         self.last_frame_at = None
+        self._stream_lost = False
 
         self.stopped = Event()
         self.condition = Condition()
@@ -405,18 +449,46 @@ class PiCamera2Stream:
         self.thread.start()
         return self
 
+    def _cancel_waiting_capture(self):
+        """picamera2 runs a stop only after the capture call that is waiting
+        for a frame, and that call never returns once frames have stopped.
+        Older picamera2 has no such call to cancel with."""
+        cancel = getattr(self.camera, 'cancel_all_and_flush', None)
+        if cancel:
+            cancel()
+
+    def _restart_stream(self):
+        """No frame for FRAME_WAIT_S: stop and start the stream in place. A
+        sensor that reset itself sits in standby until the stream is started
+        again. Controls set on the running camera are kept."""
+        if not self._stream_lost:
+            self._stream_lost = True
+            self.logger.warning(f'No frame from the camera for {FRAME_WAIT_S:g} s: restarting the stream')
+        try:
+            self._cancel_waiting_capture()
+            self.camera.stop()
+            self.camera.start()
+        except Exception as e:
+            # Sensor not answering (cable out): the next pass tries again
+            self.logger.debug(f'Camera stream restart failed: {e}')
+            self.stopped.wait(FRAME_WAIT_S)
+
     def update(self):
         try:
             while not self.stopped.is_set():
                 try:
                     # capture_request gives the frame AND its per-frame metadata
                     # (ExposureTime, AnalogueGain, Lux, ...) atomically for EXIF.
-                    request = self.camera.capture_request()
+                    request = self.camera.capture_request(wait=FRAME_WAIT_S)
                     try:
                         frame = request.make_array("main")  # copies, safe after release
                         metadata = request.get_metadata()
                     finally:
                         request.release()  # mandatory — buffer pool exhausts otherwise
+
+                except (TimeoutError, FutureTimeoutError):
+                    self._restart_stream()
+                    continue
 
                 except Exception as e:
                     try:
@@ -446,6 +518,10 @@ class PiCamera2Stream:
                     self.logger.critical(str(err), extra={'error_code': 'camera_no_frame'})
 
                     raise err
+
+                if self._stream_lost:
+                    self._stream_lost = False
+                    self.logger.info('Camera stream is back')
 
                 with self.lock:
                     self.frame = frame
@@ -544,10 +620,16 @@ class PiCamera2Stream:
         self.logger.info("Exposure override", extra=dict(exposure_us=exposure_us, gain=gain))
         return True
 
+    def restarts_itself(self):
+        """True while the capture thread is alive: it restarts a lost stream
+        itself, so the OWL need not open the camera again."""
+        return self.thread.is_alive()
+
     def stop(self):
         self.stopped.set()
         self.thread.join(timeout=2)
         try:
+            self._cancel_waiting_capture()
             self.camera.stop()
         except Exception as e:
             self.logger.warning(f"Camera stop failed: {e}")
@@ -851,6 +933,12 @@ class VideoStream:
         if self.stream is None or not hasattr(self.stream, 'set_exposure_override'):
             return False
         return self.stream.set_exposure_override(exposure_us, gain)
+
+    def restarts_itself(self):
+        """True when the backend is restarting a lost stream by itself
+        (PiCamera2 with its capture thread alive)."""
+        check = getattr(self.stream, 'restarts_itself', None)
+        return bool(check and check())
 
     def stop(self):
         """Stop the thread and release any resources."""

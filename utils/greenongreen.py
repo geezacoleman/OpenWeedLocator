@@ -34,6 +34,12 @@ TRACKER_YAML = str(home_dir('config', 'bytetrack_owl.yaml'))
 LOST_FRAMES_ATTRS = ('max_frames_lost', 'max_time_lost')
 
 
+def pt_class_names(path):
+    """The class names inside a .pt, in class order. Loads the file."""
+    names = YOLO(str(path)).names
+    return [names[i] for i in sorted(names)]
+
+
 class GreenOnGreen:
     def __init__(self, model_path='models', confidence=0.5, detect_classes=None,
                  hybrid_mode=False, inference_resolution=320, crop_buffer_px=20,
@@ -190,6 +196,15 @@ class GreenOnGreen:
         size compiled in, so it is never resized to inference_resolution."""
         return {} if self.backend == 'hailo' else {'imgsz': self.inference_resolution}
 
+    def named_classes(self, class_names):
+        """class_names with 'class 5' as this model's own name for class 5. A
+        class chosen while the model only had numbers stays chosen once it has
+        names: an unknown class would widen the filter to every class."""
+        known = {v.lower() for v in self.model.names.values()}
+        numbered = {f'class {k}': v for k, v in self.model.names.items()}
+        return [n if n.strip().lower() in known else numbered.get(n.strip().lower(), n)
+                for n in class_names]
+
     def _resolve_classes(self, class_names):
         """Map class names to model class IDs. Returns None if all classes."""
         if not class_names:
@@ -197,7 +212,7 @@ class GreenOnGreen:
 
         name_to_id = {v.lower(): k for k, v in self.model.names.items()}
         ids = []
-        for name in class_names:
+        for name in self.named_classes(class_names):
             name_lower = name.strip().lower()
             if name_lower in name_to_id:
                 ids.append(name_to_id[name_lower])
@@ -449,10 +464,13 @@ class GreenOnGreen:
             )
             self._apply_pending_tracker_params()
         else:
+            # tracker is named here too: the library rebuilds the model when
+            # it changes between calls, and a Hailo model cannot be opened twice
             results = self.model.predict(
                 source=image,
                 conf=confidence,
                 classes=self._detect_class_ids,
+                tracker=TRACKER_YAML,
                 verbose=False,
                 device='cpu'
             )
@@ -598,6 +616,7 @@ class GreenOnGreen:
                 source=image,
                 conf=confidence,
                 classes=self._detect_class_ids,
+                tracker=TRACKER_YAML,
                 **self._imgsz_kwargs,
                 verbose=False,
                 device='cpu'

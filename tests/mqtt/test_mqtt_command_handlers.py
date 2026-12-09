@@ -14,6 +14,7 @@ import json
 import time
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 
@@ -1464,6 +1465,98 @@ class TestCalibrateAwb:
         save.assert_not_called()
         assert mock_owl.config.get('Camera', 'awb_mode', fallback='') != 'manual'
 
+    def test_no_card_in_view_locks_auto_and_says_so(self, mqtt_publisher, mock_owl):
+        self._seed(mock_owl)
+        mock_owl._last_camera_frame = np.random.default_rng(3).integers(
+            0, 255, (480, 640, 3), dtype=np.uint8)
+        mock_owl._last_camera_metadata = {'ColourGains': (2.1, 1.9), 'ColourTemperature': 4800}
+        self._run(mqtt_publisher)
+        assert mock_owl.cam.set_camera_controls.call_args_list[0].args[0] == {'awb_mode': 'auto'}
+        st = mqtt_publisher.state['awb_calibration']
+        assert (st['status'], st['method'], st['red_gain'], st['blue_gain']) == ('complete', 'auto', 2.1, 1.9)
+
+    def _card_in_view(self, mock_owl, true_red, true_blue, start=(2.0, 2.0), response=1 / 2.2):
+        """A white card under a light that needs true_red and true_blue to
+        show as grey. Each change of gains redraws the frame as the camera
+        would. response is how strongly the picture answers a gain: under 1
+        for plain gamma, above 1 when the colour processing exaggerates a
+        cast (1.3 to 2.0 measured on an IMX296 under a 2450 K lamp)."""
+        def show(red, blue):
+            def channel(gain, true_gain):
+                return 140.0 * (gain / true_gain) ** response
+            frame = np.empty((480, 640, 3), np.float32)
+            frame[:, :, 0] = channel(blue, true_blue)
+            frame[:, :, 1] = channel(1.0, 1.0)
+            frame[:, :, 2] = channel(red, true_red)
+            mock_owl._last_camera_frame = np.clip(frame, 0, 255).astype(np.uint8)
+            mock_owl._last_camera_metadata = {'ColourGains': (red, blue), 'ColourTemperature': 3000}
+
+        def set_controls(params):
+            if params.get('awb_mode') == 'manual':
+                show(params['awb_red_gain'], params['awb_blue_gain'])
+            elif params.get('awb_mode') == 'auto':
+                # Auto lands off the mark, as it does with the production filter
+                show(true_red * 1.4, true_blue * 1.27)
+
+        mock_owl.cam.set_camera_controls.side_effect = set_controls
+        show(*start)
+
+    def test_a_white_card_is_measured_and_locked(self, mqtt_publisher, mock_owl):
+        """The gains come from the card, not from auto white balance."""
+        self._seed(mock_owl)
+        self._card_in_view(mock_owl, true_red=1.42, true_blue=3.09)
+        save = self._run(mqtt_publisher)
+
+        calls = [c.args[0] for c in mock_owl.cam.set_camera_controls.call_args_list]
+        assert {'awb_mode': 'auto'} not in calls, 'a card already in view is measured without asking auto'
+        st = mqtt_publisher.state['awb_calibration']
+        assert (st['status'], st['method'], st['error']) == ('complete', 'card', '')
+        assert st['red_gain'] == pytest.approx(1.42, rel=0.05)
+        assert st['blue_gain'] == pytest.approx(3.09, rel=0.05)
+        assert st['colour_temperature'] is None
+        assert mock_owl.config.get('Camera', 'awb_mode') == 'manual'
+        assert float(mock_owl.config.get('Camera', 'awb_red_gain')) == st['red_gain']
+        save.assert_called_once()
+
+    @pytest.mark.parametrize('response', [1 / 2.2, 1.0, 1.4, 2.0])
+    @pytest.mark.parametrize('start', [(0.6, 6.5), (4.0, 0.9), (1.42, 3.09), (2.02, 3.94)])
+    def test_a_card_is_reached_from_any_starting_gains(self, mqtt_publisher, mock_owl, start, response):
+        """(2.02, 3.94) with a response near 1.4 and 2.0 is the bench case that
+        never settled when each step assumed a fixed response."""
+        self._seed(mock_owl)
+        self._card_in_view(mock_owl, true_red=1.42, true_blue=3.09, start=start, response=response)
+        self._run(mqtt_publisher)
+        st = mqtt_publisher.state['awb_calibration']
+        assert st['status'] == 'complete' and st['method'] == 'card'
+        assert st['red_gain'] == pytest.approx(1.42, rel=0.05)
+        assert st['blue_gain'] == pytest.approx(3.09, rel=0.05)
+
+    def test_a_card_taken_away_part_way_restores_the_previous_wb(self, mqtt_publisher, mock_owl):
+        self._seed(mock_owl, mode='daylight')
+        self._card_in_view(mock_owl, true_red=1.42, true_blue=3.09)
+        scene = np.random.default_rng(4).integers(0, 255, (480, 640, 3), dtype=np.uint8)
+
+        def card_gone(params):
+            mock_owl._last_camera_frame = scene
+            mock_owl._last_camera_metadata = {'ColourGains': (
+                params.get('awb_red_gain', 2.0), params.get('awb_blue_gain', 2.0))}
+
+        mock_owl.cam.set_camera_controls.side_effect = card_gone
+        save = self._run(mqtt_publisher)
+        st = mqtt_publisher.state['awb_calibration']
+        assert st['status'] == 'error' and st['error'] == 'Card moved. Hold it still and try again'
+        assert mock_owl.cam.set_camera_controls.call_args_list[-1].args[0] == {
+            'awb_mode': 'daylight', 'awb_red_gain': 2.0, 'awb_blue_gain': 2.0}
+        save.assert_not_called()
+
+    def test_a_coloured_sheet_that_needs_impossible_gains_is_refused(self, mqtt_publisher, mock_owl):
+        self._seed(mock_owl)
+        self._card_in_view(mock_owl, true_red=1.5, true_blue=30.0)
+        save = self._run(mqtt_publisher)
+        st = mqtt_publisher.state['awb_calibration']
+        assert st['status'] == 'error' and st['error'] == 'Not white or grey. Use plain white paper'
+        save.assert_not_called()
+
     def test_backend_without_live_controls(self, mqtt_publisher, mock_owl):
         self._seed(mock_owl)
         del mock_owl.cam.set_camera_controls
@@ -1488,6 +1581,7 @@ class TestCalibrateAwb:
         st = mqtt_publisher.state['awb_calibration']
         assert st['status'] == 'idle'
         assert st['red_gain'] is None
+        assert st['method'] is None
         json.dumps(mqtt_publisher.state)
 
 

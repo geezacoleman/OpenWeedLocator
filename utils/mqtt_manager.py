@@ -721,13 +721,15 @@ class OWLMQTTPublisher:
                 'error': ''
             },
             # One-tap white-balance calibration (calibrate_awb command):
-            # auto AWB sampled on a grey card / bare soil, then locked as
-            # manual gains. updated_at lets the UI spot a fresh completion.
+            # a white card measured in the picture, or auto AWB sampled when
+            # no card is in view, then locked as manual gains. method is
+            # 'card' or 'auto'. updated_at lets the UI spot a fresh completion.
             'awb_calibration': {
                 'status': 'idle',
                 'red_gain': None,
                 'blue_gain': None,
                 'colour_temperature': None,
+                'method': None,
                 'error': '',
                 'updated_at': 0
             },
@@ -2489,22 +2491,97 @@ class OWLMQTTPublisher:
             self.logger.error(f"Invalid actuation params: {e}")
 
     AWB_CALIBRATION_SETTLE_S = 2.0
+    # White card: rounds of measure and correct, the wait for a frame taken
+    # with the gains just set, and how close to grey counts as done
+    AWB_CARD_ROUNDS = 10
+    AWB_CARD_FRAME_WAIT_S = 1.5
+    AWB_CARD_TOLERANCE = 0.02
 
     def _set_awb_calibration(self, **fields):
         with self.state_lock:
             self.state['awb_calibration'].update(fields, updated_at=time.time())
         self._publish_state()
 
-    def _calibrate_awb(self):
-        """Sample auto white balance, then lock it as manual gains.
+    def _awb_frame_with(self, owl, red_gain, blue_gain):
+        """The frame the camera reports as taken with these colour gains, or
+        the latest one when it has not said so within AWB_CARD_FRAME_WAIT_S."""
+        deadline = time.monotonic() + self.AWB_CARD_FRAME_WAIT_S
+        while time.monotonic() < deadline:
+            gains = (getattr(owl, '_last_camera_metadata', None) or {}).get('ColourGains')
+            if (gains and len(gains) >= 2 and abs(gains[0] - red_gain) < 0.03
+                    and abs(gains[1] - blue_gain) < 0.03):
+                break
+            time.sleep(0.05)
+        return getattr(owl, '_last_camera_frame', None)
 
-        Farmer flow: point the camera at bare soil or a grey card, tap once.
-        Runs auto AWB for AWB_CALIBRATION_SETTLE_S, reads ColourGains from
-        the latest frame metadata (owl._last_camera_metadata, written by the
-        main loop; read_with_metadata() is consuming and must not be called
-        here), then applies awb_mode = manual with those gains through the
-        normal set_config_section path and saves the config. Any failure
-        restores the previous WB state. Runs in a background thread.
+    def _calibrate_awb_on_card(self, owl, cam, previous, measure_white_card):
+        """Red and blue gains that show the card in view as grey.
+
+        Starts from the gains in use, measures the card, corrects, and looks
+        again, AWB_CARD_ROUNDS times at most. Automatic white balance is not
+        asked, so a lens or filter the sensor tuning does not know makes no
+        difference. Raises ValueError with the message for the screen.
+
+        How far the picture moves for a change of gain is not known ahead:
+        the camera's colour processing exaggerates a cast (on an IMX296 a
+        gain 1.4 times too high showed as a channel 1.6 times too bright), and
+        a bright channel is squeezed the other way. So the first step is
+        small, and each later step uses what the last one was seen to do.
+        """
+        import math
+        gains = (getattr(owl, '_last_camera_metadata', None) or {}).get('ColourGains')
+        if gains and len(gains) >= 2:
+            red, blue = float(gains[0]), float(gains[1])
+        else:
+            red, blue = float(previous['awb_red_gain']), float(previous['awb_blue_gain'])
+        low, high = ConfigValidator.VALUE_VALIDATORS['awb_red_gain'][1:3]
+        gains = [red, blue]
+        # Per channel: how much the error falls for a change of gain (both as
+        # logs). 2.0 to begin with, so the first step goes half way.
+        response = [2.0, 2.0]
+        last = None
+        errors = [0.0, 0.0]
+        for attempt in range(self.AWB_CARD_ROUNDS):
+            cam.set_camera_controls({'awb_mode': 'manual', 'awb_red_gain': gains[0],
+                                     'awb_blue_gain': gains[1]})
+            measured = measure_white_card(self._awb_frame_with(owl, gains[0], gains[1]))
+            if measured is None:
+                raise ValueError('Card moved. Hold it still and try again')
+            # 0 when the card shows as grey; above 0 the channel needs more gain
+            errors = [math.log(measured[0]), math.log(measured[1])]
+            if all(abs(error) <= self.AWB_CARD_TOLERANCE for error in errors):
+                return round(gains[0], 3), round(gains[1], 3)
+            if attempt == self.AWB_CARD_ROUNDS - 1:
+                break
+            if last is not None:
+                for channel in (0, 1):
+                    moved = math.log(gains[channel]) - math.log(last[0][channel])
+                    if abs(moved) > 0.01:
+                        seen = (last[1][channel] - errors[channel]) / moved
+                        response[channel] = min(4.0, max(0.4, seen))
+            last = (list(gains), list(errors))
+            for channel in (0, 1):
+                # At most a halving or doubling in one step
+                step = max(-0.7, min(0.7, errors[channel] / response[channel]))
+                gains[channel] *= math.exp(step)
+            if not (low <= gains[0] <= high and low <= gains[1] <= high):
+                raise ValueError('Not white or grey. Use plain white paper')
+        if all(abs(error) <= 2.5 * self.AWB_CARD_TOLERANCE for error in errors):
+            return round(gains[0], 3), round(gains[1], 3)
+        raise ValueError('Light kept changing. Try again')
+
+    def _calibrate_awb(self):
+        """Lock white balance as manual gains, from a white card or from auto.
+
+        With a plain white or grey card filling the middle of the picture the
+        card itself is measured (_calibrate_awb_on_card). With no card in view
+        auto AWB runs for AWB_CALIBRATION_SETTLE_S and its ColourGains are
+        read from the latest frame metadata (owl._last_camera_metadata,
+        written by the main loop; read_with_metadata() is consuming and must
+        not be called here). Either way the gains are applied as awb_mode =
+        manual through the normal set_config_section path and the config is
+        saved; state['awb_calibration']['method'] says which was used. Any
+        failure restores the previous WB state. Runs in a background thread.
         """
         owl = self.owl_instance
         cam = getattr(owl, 'cam', None) if owl is not None else None
@@ -2520,16 +2597,27 @@ class OWLMQTTPublisher:
             'awb_blue_gain': getattr(owl, 'awb_blue_gain', 2.0),
         }
         try:
-            cam.set_camera_controls({'awb_mode': 'auto'})
-            time.sleep(self.AWB_CALIBRATION_SETTLE_S)
-
-            metadata = getattr(owl, '_last_camera_metadata', None) or {}
-            gains = metadata.get('ColourGains')
-            if not gains or len(gains) < 2:
-                raise ValueError('No ColourGains in camera metadata')
-            red_gain = round(float(gains[0]), 3)
-            blue_gain = round(float(gains[1]), 3)
-            colour_temperature = metadata.get('ColourTemperature')
+            # video_manager needs OpenCV, which a controller may not have
+            from utils.video_manager import measure_white_card
+            card = measure_white_card(getattr(owl, '_last_camera_frame', None)) is not None
+            if not card:
+                cam.set_camera_controls({'awb_mode': 'auto'})
+                time.sleep(self.AWB_CALIBRATION_SETTLE_S)
+                # Manual gains far off can leave a channel too dark to tell a
+                # card is there. Under auto it shows.
+                card = measure_white_card(getattr(owl, '_last_camera_frame', None)) is not None
+            if card:
+                method, colour_temperature = 'card', None
+                red_gain, blue_gain = self._calibrate_awb_on_card(owl, cam, previous, measure_white_card)
+            else:
+                method = 'auto'
+                metadata = getattr(owl, '_last_camera_metadata', None) or {}
+                gains = metadata.get('ColourGains')
+                if not gains or len(gains) < 2:
+                    raise ValueError('No ColourGains in camera metadata')
+                red_gain = round(float(gains[0]), 3)
+                blue_gain = round(float(gains[1]), 3)
+                colour_temperature = metadata.get('ColourTemperature')
 
             self._handle_set_config_section('Camera', {
                 'awb_mode': 'manual',
@@ -2542,10 +2630,10 @@ class OWLMQTTPublisher:
             self.logger.info(
                 "White balance calibrated and locked",
                 extra=dict(awb_red_gain=red_gain, awb_blue_gain=blue_gain,
-                           colour_temperature=colour_temperature))
+                           colour_temperature=colour_temperature, method=method))
             self._set_awb_calibration(
                 status='complete', red_gain=red_gain, blue_gain=blue_gain,
-                colour_temperature=colour_temperature, error='')
+                colour_temperature=colour_temperature, method=method, error='')
 
         except Exception as e:
             self.logger.error(f"White balance calibration failed: {e}")

@@ -302,7 +302,7 @@ const Shell = (function () {
         if (!mqttConnected) state = ['bad', 'No broker'];
         else if (!online.length) state = ['idle', 'No OWLs'];
         else if (online.some((id) => owlsData[id].fault)) state = ['bad', 'Fault'];
-        else if (online.some((id) => owlsData[id].detection_enable)) state = ['', 'Spraying'];
+        else if (online.some((id) => owlsData[id].detection_enable)) state = ['', 'Detecting'];
         else if (online.some((id) => owlsData[id].image_sample_enable)) state = ['rec', 'Recording'];
         $('stateDot').className = 'ou-dot ' + state[0];
         $('stateText').textContent = state[1];
@@ -312,14 +312,14 @@ const Shell = (function () {
         const mode = one ? U.algoMode(one.algorithm) : 'gob';
         const spraying = globalDetectionEnabled && !globalNozzlesActive;
         U.setSwitch($('detectSwitch'), spraying, { go: spraying });
-        $('sprayHint').innerHTML = globalNozzlesActive ? U.esc('Off while blanket spray is on')
+        $('sprayHint').innerHTML = globalNozzlesActive ? U.esc('Off while all outputs are on')
             : U.joinSep([scopeLabel, spraying && one ? U.MODE_LABELS[mode] : (spraying ? null : 'Off')]);
 
         // Recording (fleet-wide run)
         U.setSwitch($('recordSwitch'), globalRecordingEnabled, { rec: true });
         renderRecordHint();
         U.setSwitch($('nozzleSwitch'), globalNozzlesActive, { go: globalNozzlesActive });
-        $('blanketHint').textContent = globalNozzlesActive ? 'Every nozzle is spraying' : 'Every nozzle on, detection off';
+        $('blanketHint').textContent = globalNozzlesActive ? 'Every output is on' : 'Every output on, detection off';
         U.setSwitch($('trackingSwitch'), globalTrackingEnabled);
         const liveOwl = feedOwl();
         $('liveHint').textContent = liveOwl ? 'Camera picture from ' + owlName(liveOwl) : 'No OWL connected';
@@ -409,9 +409,9 @@ const Shell = (function () {
     }
 
     const FAULT_ACTIONS = {
-        nozzles_off: 'Nozzles are off.', blanket: 'Blanket spraying while spraying is on.',
-        spot_spray: 'Spot spraying continues.', blanket_off: 'Blanket spray is off. Spot spraying continues.',
-        continue: 'Spraying continues.',
+        nozzles_off: 'Outputs are off.', blanket: 'All outputs on while detection is on.',
+        spot_spray: 'Detection continues.', blanket_off: 'Outputs follow detection again.',
+        continue: 'Detection continues.',
     };
     function renderNotices(scoped) {
         const U = UI();
@@ -420,7 +420,7 @@ const Shell = (function () {
         const who = (o) => many ? (o.friendly_name || o._id) + ': ' : '';
         // Travel timing is running on a nozzle distance nobody entered
         if (typeof offsetUnset === 'function' && offsetUnset()) {
-            out.push(U.notice('warn', '<b>Nozzle distance not set.</b> Sprays are timed for nozzles 30 cm behind the camera. ' +
+            out.push(U.notice('warn', '<b>Output distance not set.</b> Timing assumes outputs 30 cm behind the camera. ' +
                 '<button type="button" class="lnk" data-act="offset">Set it ›</button>'));
         }
         if (brokerLoginError) out.push(U.notice('bad', U.esc(brokerLoginError)));
@@ -499,7 +499,7 @@ const Shell = (function () {
             setTrackParams(UI().TRACK_PRESETS[level], 'Track stability ' + b.textContent.toLowerCase());
         }));
         trackPersistStep = UI().stepper($('trackPersist'), {
-            value: null, min: 0, max: 15, step: 1, label: 'Spray a lost weed for (frames)', settleMs: 400,
+            value: null, min: 0, max: 15, step: 1, label: 'Keep acting on a lost weed for (frames)', settleMs: 400,
             onChange: (v) => setTrackParams({ detection_persist_frames: String(v) }),
         });
         trackBufferStep = UI().stepper($('trackBuffer'), {
@@ -543,7 +543,7 @@ const Shell = (function () {
     function wireUseModel(box) {
         box.querySelectorAll('[data-use-model]').forEach((b) => b.addEventListener('click', async () => {
             const name = b.dataset.useModel;
-            const ok = await UI().confirm({ title: 'Use ' + name + ' on every OWL?', body: 'Each OWL loads it now. Spraying carries on while it loads.', ok: 'Use on all' });
+            const ok = await UI().confirm({ title: 'Use ' + name + ' on every OWL?', body: 'Each OWL loads it now. Detection stops while it loads.', ok: 'Use on all' });
             if (!ok) return;
             sendCommand('all', 'set_model', name);
             showToast('Loading ' + name + ' on every OWL', 'info');
@@ -601,7 +601,7 @@ const Shell = (function () {
         });
         html += '</div>';
         const need = ids.filter((id) => owlsData[id] && owlsData[id].connected && U.aiReported(owlsData[id].ai) && !U.canRunAI(owlsData[id].ai));
-        html += '<p class="ou-hint" style="margin-top:8px">Tap an OWL to choose its model and what it sprays. The same model on every OWL is the usual set-up.</p>' +
+        html += '<p class="ou-hint" style="margin-top:8px">Tap an OWL to choose its model and what it targets. The same model on every OWL is the usual set-up.</p>' +
             '<div class="ou-actions" style="margin-top:10px"><a class="ou-btn navy slim" href="/models">Send a model to all OWLs</a>' +
             (need.length ? '<button type="button" class="ou-btn ghost slim" id="installNeeded">Install AI on ' + need.length + (need.length === 1 ? ' OWL' : ' OWLs') + '</button>' : '') +
             '<span class="ou-hint">Models are uploaded on the Model library page.</span></div>';
@@ -616,7 +616,7 @@ const Shell = (function () {
     async function setupHailo(ids) {
         const ok = await UI().confirm({
             title: 'Set up the Hailo on ' + owlName(ids[0]) + '?',
-            body: 'Installs the Hailo driver and AI, then restarts the OWL. Takes 20 minutes or more and needs internet. Spraying keeps working meanwhile.',
+            body: 'Installs the Hailo driver and AI, then restarts the OWL. Takes 20 minutes or more and needs internet. Detection keeps working meanwhile.',
             ok: 'Set up Hailo',
         });
         if (!ok) return;
@@ -631,7 +631,7 @@ const Shell = (function () {
     async function installAI(ids) {
         const ok = await UI().confirm({
             title: ids.length === 1 ? 'Install AI on ' + owlName(ids[0]) + '?' : 'Install AI on ' + ids.length + ' OWLs?',
-            body: 'Each OWL downloads about 2 GB and takes 20 minutes or more, one after the other. Spraying keeps working on colour detection.',
+            body: 'Each OWL downloads about 2 GB and takes 20 minutes or more, one after the other. Colour detection keeps working.',
             ok: 'Install AI',
         });
         if (!ok) return;
@@ -665,7 +665,7 @@ const Shell = (function () {
             box.dataset.html = html;
             box.innerHTML = html;
             box.querySelectorAll('[data-restart]').forEach((b) => b.addEventListener('click', async () => {
-                if (await UI().confirm({ title: 'Restart ' + owlName(b.dataset.restart) + '?', body: 'It stops spraying for about 20 seconds.', ok: 'Restart' })) {
+                if (await UI().confirm({ title: 'Restart ' + owlName(b.dataset.restart) + '?', body: 'Detection stops when it restarts.', ok: 'Restart' })) {
                     restartOWL(b.dataset.restart);
                 }
             }));
@@ -673,7 +673,7 @@ const Shell = (function () {
         const fu = (fleetUpdate || {}).fleet_update || {};
         const running = !!fu.active;
         $('fleetUpdateBtn').disabled = running;
-        $('fleetUpdateMeta').textContent = running ? 'Updating ' + (fu.current ? owlName(fu.current) : 'the OWLs') + '. Each OWL restarts when done.'
+        $('fleetUpdateMeta').textContent = running ? 'Updating ' + (fu.current ? owlName(fu.current) : 'the OWLs') + '. Each OWL will restart when done.'
             : fu.finished_at && fu.error ? 'Last update stopped: ' + fu.error
             : fu.finished_at ? 'Last update finished'
             : (_scope === 'all' ? 'All OWLs, one at a time. Needs internet.' : owlName(_scope) + ' only. Needs internet.');

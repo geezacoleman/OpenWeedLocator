@@ -46,7 +46,7 @@ class RelayVis:
 
     def setup(self):
         for id, pos in enumerate(self.x_positions):
-            print(self.term.move_x(pos), f'Nozzle {id + 1}', end=' ')
+            print(self.term.move_x(pos), f'Output {id + 1}', end=' ')
         print('\r')
         for i, x_pos in enumerate(self.x_positions):
             r, g, b = self.inactive_color

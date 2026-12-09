@@ -887,7 +887,7 @@ function geoCloseEditor() {
 
     geometryEditorActive = false;
     var btn = document.getElementById('config-geometry-btn');
-    if (btn) { btn.textContent = 'Crop and spray zone'; btn.classList.remove('active'); }
+    if (btn) { btn.textContent = 'Crop and actuation zone'; btn.classList.remove('active'); }
 
     // Resume the mini-feed snapshot poll.
     pollConfigFeed();

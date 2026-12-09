@@ -256,7 +256,7 @@ def speed_warning(speed_kmh, actuation_length_cm, offset_cm,
     if late_cm > actuation_length_cm / 2.0:
         if offset_cm > 0 and lag_s > 0:
             limit = (offset_cm / 100.0) / lag_s * 3.6
-            return f"Sprays landing about {late_cm:.0f} cm late. Slow to {limit:.0f} km/h"
-        return (f"Sprays landing about {late_cm:.0f} cm late. "
-                f"Move the nozzles further back or slow down")
+            return f"Outputs switching about {late_cm:.0f} cm late. Slow to {limit:.0f} km/h"
+        return (f"Outputs switching about {late_cm:.0f} cm late. "
+                f"Move the outputs further back or slow down")
     return ''

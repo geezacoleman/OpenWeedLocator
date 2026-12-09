@@ -221,7 +221,11 @@
         const hailo = ai.hailo || {};
         const cpu = !!(ai.cpu && ai.cpu.installed);
         if (isHailo(ai)) {
-            return { icon: '', title: CHIP_NAMES[ai.accelerator], sub: 'AI accelerator ready', state: 'hailo' };
+            // The card fitted; ai.accelerator is the builds it loads, which
+            // is hailo8l for a Hailo-8 held to Hailo-8L versions
+            const held = hailo.chip === 'hailo8' && ai.accelerator === 'hailo8l';
+            return { icon: '', title: CHIP_NAMES[hailo.chip] || CHIP_NAMES[ai.accelerator],
+                     sub: held ? 'Runs Hailo-8L versions' : 'AI accelerator ready', state: 'hailo' };
         }
         if (hailo.present) {
             const name = CHIP_NAMES[hailo.chip];
@@ -238,7 +242,7 @@
         }
         if (cpu) {
             return { icon: 'grey', title: 'CPU only', sub: 'No AI accelerator fitted', state: 'cpu',
-                     notice: ['info', '<b>Slower than an AI accelerator.</b> Fine for testing. Drive slower when spraying with AI.'] };
+                     notice: ['info', '<b>Slower than an AI accelerator.</b> Fine for testing. Drive slower when detecting with AI.'] };
         }
         return { icon: 'amber', title: 'AI isn\'t installed', sub: 'This OWL was set up without AI', state: 'none' };
     }
@@ -359,22 +363,22 @@
         if (sum.setup && h.setupHailo) {
             left += updating
                 ? '<div class="ou-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:8px"><b>Setting up</b>' +
-                  '<div class="ou-meter"><i style="width:40%"></i></div><span class="ou-hint">The OWL restarts when it is done.</span></div>'
+                  '<div class="ou-meter"><i style="width:40%"></i></div><span class="ou-hint">OWL will restart when done.</span></div>'
                 : '<button class="ou-btn navy slim" type="button" data-ai="setup">Set up Hailo</button>' +
-                  '<p class="ou-hint">Installs the Hailo driver and AI, then restarts. Needs internet. Spraying keeps working meanwhile.</p>';
+                  '<p class="ou-hint">Installs the Hailo driver and AI, then restarts. Needs internet. Detection keeps working meanwhile.</p>';
         }
         // Install AI: only when the OWL said it has no AI at all
         if (aiReported(s.ai) && !canRunAI(s.ai) && !sum.setup) {
             if (updating) {
                 left += '<div class="ou-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:8px">' +
                     '<b>Installing AI</b><div class="ou-meter"><i style="width:40%"></i></div>' +
-                    '<span class="ou-hint">This takes 20 minutes or more. The OWL restarts when it is done.</span></div>';
+                    '<span class="ou-hint">This takes 20 minutes or more. OWL will restart when done.</span></div>';
             } else if (update.status === 'rolled_back' || update.status === 'error') {
                 left += notice('bad', '<b>Install AI did not finish.</b> ' + esc(update.error || 'The OWL went back to the previous version.')) +
                     (h.installAI ? '<button class="ou-btn navy slim" type="button" data-ai="install">Try again</button>' : '');
             } else if (h.installAI) {
                 left += '<button class="ou-btn navy slim" type="button" data-ai="install">Install AI</button>' +
-                    '<p class="ou-hint">Uses about 2 GB of data. Use Wi-Fi or a phone hotspot, not the router SIM. Spraying keeps working on colour detection.</p>';
+                    '<p class="ou-hint">Uses about 2 GB of data. Use Wi-Fi or a phone hotspot, not the router SIM. Colour detection keeps working.</p>';
             }
         }
 
@@ -382,7 +386,7 @@
         const classes = s.model_classes || {};
         const names = Object.keys(classes).map((k) => classes[k]);
         const picked = o.pickedClasses || s.detect_classes || [];
-        let cls = '<span class="ou-list-head">Spray on</span><div class="ou-list"><div class="ou-classes">';
+        let cls = '<span class="ou-list-head">Targets</span><div class="ou-list"><div class="ou-classes">';
         if (!names.length) {
             cls += '<span class="ou-hint">Load a model to see what it can find.</span>';
         } else {
@@ -392,7 +396,7 @@
             });
         }
         cls += '</div></div>';
-        if (names.length) cls += '<p class="ou-hint">' + (picked.length ? picked.length + ' of ' + names.length + ' classes sprayed.' : 'All classes are sprayed.') + '</p>';
+        if (names.length) cls += '<p class="ou-hint">' + (picked.length ? picked.length + ' of ' + names.length + ' classes targeted.' : 'All classes are targeted.') + '</p>';
 
         // Models list
         const rows = modelRows(s);
@@ -530,18 +534,18 @@
             const scrim = document.createElement('div');
             scrim.className = 'ou-scrim';
             scrim.id = 'nozzleDistanceSheet';
-            scrim.innerHTML = '<div class="ou-modal" role="dialog" aria-modal="true"><h3>Set the nozzle distance</h3>' +
-                '<p>With a GPS speed, each spray waits for the weed to travel from the camera to the nozzles. ' +
+            scrim.innerHTML = '<div class="ou-modal" role="dialog" aria-modal="true"><h3>Set the output distance</h3>' +
+                '<p>With a GPS speed, each actuation waits for the weed to travel from the camera to the outputs. ' +
                 'Nobody has entered that distance, so the OWL is using <b>' + esc(o.value) + ' cm</b>. ' +
-                'If yours is different, sprays land early or late.</p>' +
-                '<p class="ou-hint">Measure along the ground from the middle of the camera\'s view back to the spray line.</p>' +
-                '<div class="ou-f"><span class="lbl">Nozzles behind the camera (cm)</span><div class="ou-kstep" data-nd></div></div>' +
+                'If yours is different, outputs switch early or late.</p>' +
+                '<p class="ou-hint">Measure along the ground from the middle of the camera\'s view back to where the outputs act.</p>' +
+                '<div class="ou-f"><span class="lbl">Outputs behind the camera (cm)</span><div class="ou-kstep" data-nd></div></div>' +
                 '<div class="ou-modal-foot"><button type="button" class="ou-btn ghost" data-a="no">Later</button>' +
                 '<button type="button" class="ou-btn navy" data-a="yes">Save distance</button></div></div>';
             (document.querySelector('.ou-app') || document.body).appendChild(scrim);
             const step = stepper(scrim.querySelector('[data-nd]'), {
                 value: o.value, min: 0, max: 200, step: 1, unit: 'cm',
-                label: 'Nozzles behind the camera (cm)', onChange: () => {},
+                label: 'Outputs behind the camera (cm)', onChange: () => {},
             });
             function done(v) { scrim.remove(); resolve(v); }
             scrim.querySelector('[data-a="yes"]').addEventListener('click', () => done(step.get()));
@@ -615,8 +619,11 @@
         });
         const td = await tr.json().catch(() => ({}));
         if (!tr.ok || !td.device_token) {
-            toast(td.detail || td.error || 'Wrong hotspot password', 'error');
-            return res;
+            const error = td.detail || td.error || 'Wrong hotspot password';
+            toast(error, 'error');
+            // The caller shows this answer, not the first refusal's
+            return new Response(JSON.stringify({ success: false, error: error }),
+                { status: tr.ok ? 403 : tr.status, headers: { 'Content-Type': 'application/json' } });
         }
         safeStore(TOKEN_KEY, td.device_token);
         res = await attempt();
@@ -655,10 +662,10 @@
             if (maxMs) {
                 timer = setTimeout(stop, maxMs);
                 tick = setInterval(() => {
-                    if (label) label.textContent = 'Spraying. Stops in ' + Math.max(0, Math.ceil((maxMs - (Date.now() - t0)) / 1000)) + ' s';
+                    if (label) label.textContent = 'Outputs on. Stops in ' + Math.max(0, Math.ceil((maxMs - (Date.now() - t0)) / 1000)) + ' s';
                 }, 250);
             } else if (label) {
-                label.textContent = 'Spraying. Let go to stop';
+                label.textContent = 'Outputs on. Let go to stop';
             }
         }
         function stop() {
@@ -686,10 +693,10 @@
     // is nothing to say. Never resumes anything: it tells the operator what
     // to press. A fault that is still active has its own notice.
     const SPRAY_REASONS = {
-        switch_off: 'Spray switch is off. Turn it on to spray.',
-        firstboot: 'Spraying is off while setup runs.',
-        setup_finished: 'Setup finished. Press Start to spray.',
-        link_lost: 'Spraying stopped: lost contact with the controller. Press Start to spray again.',
+        switch_off: 'Switch is off. Turn it on to detect.',
+        firstboot: 'Detection is off while setup runs.',
+        setup_finished: 'Setup finished. Detection is off.',
+        link_lost: 'All outputs on stopped: lost contact with the controller.',
     };
     function sprayNotice(d) {
         const spray = d && d.spray;
@@ -697,8 +704,7 @@
         if (SPRAY_REASONS[spray.reason]) return SPRAY_REASONS[spray.reason];
         if (String(spray.reason).indexOf('fault:') === 0) {
             if (d.fault) return '';  // the fault notice already says the nozzles are off
-            return 'Spraying stopped: ' + String(spray.reason_text || 'fault').toLowerCase() +
-                '. Press Start to spray again.';
+            return 'Detection stopped: ' + String(spray.reason_text || 'fault').toLowerCase() + '.';
         }
         return '';
     }
@@ -970,17 +976,17 @@
             const busy = owls.filter((w) => w.busy);
             let html = '';
             if (busy.length) {
-                html += notice('warn', '<b>' + esc(busy.length === owls.length ? 'Spraying is on.' : busy.map((w) => w.name).join(', ') + ' spraying.') +
-                    '</b> Turn it off to test single nozzles. <button type="button" class="lnk" data-act="stop">Turn spraying off ›</button>');
+                html += notice('warn', '<b>' + esc(busy.length === owls.length ? 'Detection is on.' : busy.map((w) => w.name).join(', ') + ' detecting.') +
+                    '</b> Turn it off to test single outputs. <button type="button" class="lnk" data-act="stop">Turn detection off ›</button>');
             }
-            html += '<div class="ou-actions"><span class="ou-list-head" style="flex:1">Nozzles</span>' +
+            html += '<div class="ou-actions"><span class="ou-list-head" style="flex:1">Outputs</span>' +
                 (seq ? '<button type="button" class="ou-btn stop slim" data-act="seqstop">Stop sequence</button>'
                      : '<button type="button" class="ou-btn navy slim" data-act="seq"' + (owls.some((w) => w.relays && !w.busy) ? '' : ' disabled') + '>Run sequence</button>') + '</div>';
             if (!owls.length) html += '<p class="ou-hint">No OWLs connected.</p>';
             owls.forEach((w) => {
                 html += '<div class="ou-nzrow"><span class="nm">' + esc(w.name) + '</span>';
                 if (!w.relays) {
-                    html += '<span class="ou-hint">Update this OWL to test nozzles one at a time.</span></div>';
+                    html += '<span class="ou-hint">Update this OWL to test outputs one at a time.</span></div>';
                     return;
                 }
                 html += '<div class="ou-nzgrid">';
@@ -989,7 +995,7 @@
                 }
                 html += '</div></div>';
             });
-            html += '<p class="ou-hint">Hold a number to spray that nozzle. Run sequence sprays each nozzle for 1 s in turn' +
+            html += '<p class="ou-hint">Hold a number to switch that output on. Run sequence switches each output on for 1 s in turn' +
                 (owls.length > 1 ? ', starting with ' + esc(owls[0].name) : '') + '.</p>';
             el.innerHTML = html;
             el.querySelectorAll('[data-nz]').forEach((b) => hold(b, {

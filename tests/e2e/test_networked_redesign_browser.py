@@ -295,7 +295,7 @@ def run_checks():
         page.wait_for_timeout(2500)
         if page.query_selector('#nozzleDistanceSheet'):
             problems.append('nozzle distance pop-up shown while OWLs are spraying')
-        if 'Nozzle distance not set' not in page.inner_text('#fieldNotices'):
+        if 'Output distance not set' not in page.inner_text('#fieldNotices'):
             problems.append('Dashboard does not warn that the nozzle distance is unset')
         for oid in ('owl-1', 'owl-2'):
             STATES[oid]['detection_enable'] = False
@@ -313,7 +313,7 @@ def run_checks():
             if 'offset_cm = 42' not in ctrl.config_file.read_text():
                 problems.append('pop-up Save did not write the nozzle distance to the controller config')
             page.wait_for_timeout(2500)
-            if 'Nozzle distance not set' in page.inner_text('#fieldNotices'):
+            if 'Output distance not set' in page.inner_text('#fieldNotices'):
                 problems.append('Dashboard still warns after the nozzle distance was saved')
         except Exception as e:
             problems.append(f'nozzle distance pop-up: {e}')

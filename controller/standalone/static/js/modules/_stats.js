@@ -50,7 +50,7 @@ function watchSpeedWarning(data) {
     if (warning) {
         showNotification('Slow down', warning, 'warning', 8000);
     } else if (previous) {
-        showNotification('Speed OK', 'Sprays are on target again', 'success');
+        showNotification('Speed OK', 'Actuation is on target again', 'success');
     }
 }
 

@@ -15,7 +15,7 @@ let sprayLengthStep = null;
 let nozzleOffsetStep = null;
 let actuationState = null;
 
-const OFFSET_UNSET_HTML = '<b>Nozzle distance not set.</b> Sprays are timed for nozzles 30 cm behind the camera. ' +
+const OFFSET_UNSET_HTML = '<b>Output distance not set.</b> Timing assumes outputs 30 cm behind the camera. ' +
     'Measure yours and enter it below.';
 
 // The Dashboard notice (read by Shell.renderNotices) and the one on this panel
@@ -180,9 +180,9 @@ async function pollActuation() {
                 }).then(function (res) { return res.json(); }).then(function (res) {
                     if (window.showToast) showToast(res && res.saved === false
                         ? 'Applied, but could not be saved. It will reset when the controller restarts.'
-                        : 'Nozzle distance saved: ' + cm + ' cm', res && res.saved === false ? 'error' : 'success');
+                        : 'Output distance saved: ' + cm + ' cm', res && res.saved === false ? 'error' : 'success');
                     pollActuation();
-                }).catch(function (err) { console.error('Failed to save nozzle distance:', err); });
+                }).catch(function (err) { console.error('Could not save output distance:', err); });
             },
         });
         if (nozzleOffsetStep) {
@@ -196,7 +196,7 @@ async function pollActuation() {
         if (sprayLengthStep) {
             if (typeof data.actuation_length_cm === 'number') sprayLengthStep.set(data.actuation_length_cm);
             OwlUI.stepOff(document.getElementById('sprayLength'), (data.gps_status || 'no_gps') === 'no_gps',
-                'Used when there is a GPS speed. Without one the OWLs use their fixed spray time.');
+                'Used when there is a GPS speed. Without one the OWLs use their fixed actuation time.');
         }
 
         // Coverage warning
@@ -235,7 +235,7 @@ function initSprayLength() {
     var el = document.getElementById('sprayLength');
     if (!el) return;
     sprayLengthStep = OwlUI.stepper(el, {
-        value: null, min: 2, max: 50, step: 1, unit: 'cm', label: 'Spray length (cm)', settleMs: 400,
+        value: null, min: 2, max: 50, step: 1, unit: 'cm', label: 'Actuation length (cm)', settleMs: 400,
         onChange: function (val) {
             fetch('/api/actuation/config', {
                 method: 'POST',
@@ -252,7 +252,7 @@ function initNozzleOffset() {
     var el = document.getElementById('nozzleOffset');
     if (!el) return;
     nozzleOffsetStep = OwlUI.stepper(el, {
-        value: null, min: 0, max: 200, step: 1, unit: 'cm', label: 'Nozzles behind the camera (cm)', settleMs: 400,
+        value: null, min: 0, max: 200, step: 1, unit: 'cm', label: 'Outputs behind the camera (cm)', settleMs: 400,
         onChange: function (val) {
             fetch('/api/actuation/config', {
                 method: 'POST',
@@ -263,7 +263,7 @@ function initNozzleOffset() {
                     showToast('Applied, but could not be saved. It will reset when the controller restarts.', 'error');
                 }
             }).catch(function (err) {
-                console.error('Failed to send nozzle offset:', err);
+                console.error('Could not send output offset:', err);
             });
         },
     });

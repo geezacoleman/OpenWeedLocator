@@ -145,6 +145,52 @@ def check_screen(page, label, problems, kiosk=True):
         problems.append(f'{label}: middle dots {res["dots"]}')
 
 
+def check_models(browser, problems):
+    """Add, Delete and Run on against the real routes: the first one asks for
+    the hotspot password and gets the device token, a refusal shows the OWL's
+    reason, and class names for the model in use load it again."""
+    import json
+    from utils.paths import home_dir
+    models = home_dir('models')
+    models.mkdir(parents=True, exist_ok=True)
+    (models / 'weeds.pt').write_bytes(b'pt')
+    (models / 'old.pt').write_bytes(b'pt')
+    import standalone as std
+    std.dashboard.token_reader = lambda: 'e2e-token'
+    before = dict(STATE)
+    STATE.update(algorithm='gog', current_model='weeds.pt', ai={
+        'accelerator': 'cpu', 'cpu': {'installed': True}, 'hailo': {'present': False}, 'status': 'ok',
+        'models': [{'name': n, 'builds': [{'file': f'{n}.pt', 'arch': 'cpu', 'size_mb': 1}, {'file': f'{n}_hailo_model',
+                    'arch': 'hailo8', 'size_mb': 1}], 'run_on': 'auto', 'runs_on': r, 'will_run_on': 'cpu', 'warning': None}
+                   for n, r in (('weeds', 'cpu'), ('old', None))]})
+    page = browser.new_page(viewport={'width': 1280, 'height': 800})
+    page.route('**/api/settings/token', lambda r: r.fulfill(
+        status=200, content_type='application/json', body=json.dumps({'success': True, 'device_token': 'e2e-token'})))
+    page.goto(BASE_URL + '/')
+    page.click('#mainNav [data-view="settings"]')
+    page.click('.ou-side [data-panel="ai"]')
+    page.wait_for_selector('[data-ai="upload"]', state='attached')
+    FAKE['mqtt']._send_command.reset_mock()
+    page.set_input_files('[data-ai="upload"]', files=[{
+        'name': 'weeds.json', 'mimeType': 'application/json', 'buffer': b'{"classes": ["thistle"]}'}])
+    page.fill('.ou-modal input[type="password"]', 'hotspot-pass')
+    page.click('.ou-modal [data-a="yes"]')
+    page.wait_for_timeout(1200)
+    if not (models / 'weeds.json').exists():
+        problems.append('models: Add a model did not reach the OWL')
+    sent = [(c.args[0], c.kwargs) for c in FAKE['mqtt']._send_command.call_args_list]
+    if ('set_model', {'value': 'weeds'}) not in sent:
+        problems.append(f'models: names for the model in use did not load it again, sent {sent}')
+    answer = page.evaluate('''() => window.OwlUI.guardedFetch('/api/ai/delete_model', {
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: 'weeds'})}).then((r) => r.json())''')
+    if 'running' not in str(answer.get('error')):
+        problems.append(f'models: deleting the running model answered {answer}')
+    shot(page, 'models')
+    page.close()
+    STATE.clear()
+    STATE.update(before)
+
+
 def run_checks():
     from playwright.sync_api import sync_playwright
     serve(build_app())
@@ -209,7 +255,7 @@ def run_checks():
             page.wait_for_timeout(1200)
 
             # Still said on the Dashboard, and the link opens the setting
-            if 'Nozzle distance not set' not in page.inner_text('#fieldNotices'):
+            if 'Output distance not set' not in page.inner_text('#fieldNotices'):
                 problems.append(f'{name}: Dashboard does not warn that the nozzle distance is unset')
             page.click('#fieldNotices [data-act="offset"]')
             page.wait_for_timeout(300)
@@ -225,7 +271,7 @@ def run_checks():
                 want = (('set_config_section',), {'section': 'Actuation', 'params': {'offset_cm': '31'}})
                 if want not in sent:
                     problems.append(f'{name}: nozzle distance + sent {sent}')
-            if 'Nozzle distance not set' not in page.inner_text('#offsetNotice'):
+            if 'Output distance not set' not in page.inner_text('#offsetNotice'):
                 problems.append(f'{name}: Test nozzles panel does not warn that the distance is unset')
             page.evaluate("document.getElementById('nozzleOffset').scrollIntoView({block: 'center'})")
             shot(page, f'settings_nozzle_distance_{name}')
@@ -349,6 +395,7 @@ def run_checks():
             problems.append('narrow: Back does not return to the list')
         if errors:
             problems.append(f'narrow: JS errors {errors}')
+        check_models(browser, problems)
         browser.close()
 
     shutil.rmtree(TMP, ignore_errors=True)

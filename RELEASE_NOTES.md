@@ -3,6 +3,19 @@
 What changed in each release, newest first. The OWL app shows the entry for a
 release before you install it.
 
+## 3.30.1
+
+- White balance: hold plain white paper in front of the camera and press Calibrate. The OWL measures the paper and locks the colour.
+- With no paper in view it locks the automatic setting, as before, and says so.
+- AI models: class names can be added before or after the model, and a newer Hailo file replaces the old one. Adding and deleting models from the dashboard works again.
+- If the camera drops out, the OWL restarts it within a second or two. After 15 seconds without a camera the OWL restarts itself.
+- OWLs built by Noktura run Hailo-8L versions of AI models. A Hailo-8 version is refused: upload a Hailo-8L version.
+- New names on the screens: Spraying is now Detection, Blanket spray is All outputs on, and a nozzle is an output. The buttons do the same as before.
+
+### Security and privacy
+
+None.
+
 ## 3.30.0
 
 This release tightens the security of the OWL. Nothing changes in how you

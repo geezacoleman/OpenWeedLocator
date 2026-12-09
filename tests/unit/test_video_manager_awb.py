@@ -7,10 +7,12 @@ without any camera stack.
 
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 import utils.video_manager as vm
-from utils.video_manager import build_awb_controls, PiCamera2Stream, VideoStream
+from utils.video_manager import (
+    build_awb_controls, measure_white_card, PiCamera2Stream, VideoStream)
 
 
 class _FakeEnum:
@@ -220,3 +222,165 @@ class TestRotationResolution:
     def test_invalid_value_falls_back_to_auto(self):
         assert self._resolve('90', 'imx296') == 0
         assert self._resolve('sideways', 'imx477') == 180
+
+
+def _surface(red=1.0, blue=1.0, level=140.0, noise=0.0, size=(480, 640)):
+    """A plain surface as the camera would show it: green at `level`, red and
+    blue off by the given factors (1.0 = grey)."""
+    frame = np.empty((*size, 3), np.float32)
+    frame[:, :, 0] = level / blue
+    frame[:, :, 1] = level
+    frame[:, :, 2] = level / red
+    if noise:
+        frame += np.random.default_rng(1).normal(0, noise, frame.shape)
+    return np.clip(frame, 0, 255).astype(np.uint8)
+
+
+def _paddock(size=(480, 640)):
+    """Green plants on brown soil, in patches."""
+    rng = np.random.default_rng(2)
+    frame = np.empty((*size, 3), np.uint8)
+    frame[:] = (60, 90, 120)
+    for _ in range(60):
+        y, x = int(rng.integers(0, size[0] - 40)), int(rng.integers(0, size[1] - 40))
+        frame[y:y + 40, x:x + 40] = (50, 150, 60)
+    return frame
+
+
+@pytest.mark.unit
+class TestMeasureWhiteCard:
+    def test_a_grey_card_reads_as_balanced(self):
+        red, blue = measure_white_card(_surface())
+        assert red == pytest.approx(1.0, abs=0.01) and blue == pytest.approx(1.0, abs=0.01)
+
+    def test_a_cast_is_reported_as_what_red_and_blue_are_missing(self):
+        red, blue = measure_white_card(_surface(red=1.3, blue=0.8))
+        assert red == pytest.approx(1.3, abs=0.02) and blue == pytest.approx(0.8, abs=0.02)
+
+    def test_sensor_noise_and_a_shadow_across_the_card_do_not_stop_it(self):
+        frame = _surface(red=1.2, blue=0.9, noise=6.0).astype(np.float32)
+        frame *= np.linspace(0.8, 1.15, frame.shape[1], dtype=np.float32)[None, :, None]
+        red, blue = measure_white_card(np.clip(frame, 0, 255).astype(np.uint8))
+        assert red == pytest.approx(1.2, abs=0.04) and blue == pytest.approx(0.9, abs=0.04)
+
+    def test_a_low_resolution_frame_is_measured_too(self):
+        assert measure_white_card(_surface(noise=5.0, size=(240, 320))) is not None
+
+    def test_a_paddock_is_not_a_card(self):
+        assert measure_white_card(_paddock()) is None
+
+    def test_a_card_that_only_half_fills_the_middle_is_not_measured(self):
+        frame = _paddock()
+        frame[:, :320] = _surface()[:, :320]
+        assert measure_white_card(frame) is None
+
+    @pytest.mark.parametrize('level', [12.0, 252.0])
+    def test_too_dark_or_blown_out_is_not_measured(self, level):
+        assert measure_white_card(_surface(level=level)) is None
+
+    @pytest.mark.parametrize('frame', [None, MagicMock(), np.zeros((480, 640), np.uint8),
+                                       np.zeros((20, 20, 3), np.uint8)])
+    def test_anything_that_is_not_a_colour_frame_is_not_measured(self, frame):
+        assert measure_white_card(frame) is None
+
+
+class _Request:
+    def make_array(self, _name):
+        return np.zeros((2, 2, 3), np.uint8)
+
+    def get_metadata(self):
+        return {'ExposureTime': 1000}
+
+    def release(self):
+        pass
+
+
+class _ScriptedCamera:
+    """capture_request follows a script of 'frame' and 'timeout'; when the
+    script runs out the stream is told to stop. Every call is recorded."""
+
+    def __init__(self, stream, script, start_fails=0):
+        self.stream, self.script, self.start_fails = stream, list(script), start_fails
+        self.calls = []
+
+    def capture_request(self, wait=None):
+        self.calls.append(('capture', wait))
+        step = self.script.pop(0)
+        if not self.script:
+            self.stream.stopped.set()
+        if step == 'timeout':
+            raise TimeoutError
+        return _Request()
+
+    def cancel_all_and_flush(self):
+        self.calls.append('cancel')
+
+    def stop(self):
+        self.calls.append('stop')
+
+    def start(self):
+        self.calls.append('start')
+        if self.start_fails:
+            self.start_fails -= 1
+            raise RuntimeError('sensor not answering')
+
+    def close(self):
+        self.calls.append('close')
+
+
+@pytest.mark.unit
+class TestLostStream:
+    """A Pi camera that stops sending frames is restarted in place, and a
+    stop never waits behind a capture call that will not return."""
+
+    def _stream(self, script, camera=_ScriptedCamera, **kwargs):
+        stream = PiCamera2Stream.__new__(PiCamera2Stream)
+        stream.logger = MagicMock()
+        stream.stopped, stream.condition, stream.lock = vm.Event(), vm.Condition(), vm.Lock()
+        stream.frame = stream.frame_metadata = stream.last_frame_at = None
+        stream.frame_available = stream._stream_lost = False
+        stream.camera = camera(stream, script, **kwargs)
+        return stream
+
+    def test_no_frame_restarts_the_stream_and_frames_carry_on(self):
+        stream = self._stream(['frame', 'timeout', 'timeout', 'frame'])
+        stream.update()
+        calls = stream.camera.calls
+        assert [c for c in calls if c != ('capture', vm.FRAME_WAIT_S)] == \
+            ['cancel', 'stop', 'start', 'cancel', 'stop', 'start', 'stop'], calls
+        assert calls[:2] == [('capture', vm.FRAME_WAIT_S)] * 2, 'each frame is waited for with a limit'
+        assert stream.frame_available and stream._stream_lost is False
+        assert stream.logger.warning.call_count == 1, 'one line for the loss, not one a second'
+
+    def test_a_failed_restart_is_tried_again(self, monkeypatch):
+        monkeypatch.setattr(vm, 'FRAME_WAIT_S', 0.01)
+        stream = self._stream(['timeout', 'timeout', 'frame'], start_fails=1)
+        stream.update()
+        assert stream.camera.calls.count('start') == 2 and stream.frame_available
+
+    def test_picamera2_without_a_cancel_call_still_restarts(self):
+        class OldCamera(_ScriptedCamera):
+            cancel_all_and_flush = None
+
+        stream = self._stream(['timeout', 'frame'], camera=OldCamera)
+        stream.update()
+        assert [c for c in stream.camera.calls if isinstance(c, str)] == ['stop', 'start', 'stop']
+
+    def test_stop_cancels_the_waiting_capture_before_it_stops(self, monkeypatch):
+        monkeypatch.setattr(vm.time, 'sleep', lambda _s: None)
+        stream = self._stream(['frame'])
+        stream.thread = MagicMock()
+        stream.stop()
+        assert stream.camera.calls == ['cancel', 'stop', 'close']
+
+    def test_restarts_itself_only_while_the_capture_thread_lives(self):
+        stream = self._stream(['frame'])
+        stream.thread = MagicMock()
+        stream.thread.is_alive.return_value = True
+        wrapper = VideoStream.__new__(VideoStream)
+        wrapper.stream = stream
+        assert wrapper.restarts_itself() is True
+        stream.thread.is_alive.return_value = False
+        assert wrapper.restarts_itself() is False
+        wrapper.stream = object()          # a USB camera has no such thing
+        assert wrapper.restarts_itself() is False

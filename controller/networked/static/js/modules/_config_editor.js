@@ -52,7 +52,7 @@ async function calibrateDeviceWhiteBalance() {
         });
         const data = await res.json();
         if (!data.success) throw new Error(data.error || 'Calibration did not start');
-        showToast('Calibrating white balance on all OWLs. Keep soil or a grey card in view.', 'info');
+        showToast('Calibrating white balance on all OWLs. Hold each white card still.', 'info');
     } catch (err) {
         showToast('Could not start calibration: ' + err.message, 'error');
         if (typeof updateAwbReadout === 'function') updateAwbReadout(null, null);
@@ -351,7 +351,7 @@ async function setDefaultConfig() {
 const RESTART_KEY_LABELS = {
     resolution_width: 'camera resolution',
     resolution_height: 'camera resolution',
-    relay_num: 'number of nozzles',
+    relay_num: 'number of outputs',
     save_directory: 'recording folder',
     controller_type: 'switch panel type',
     switch_purpose: 'switch use',

@@ -251,3 +251,17 @@ def test_run_on_hailo_never_falls_back_to_the_cpu(owl_factory, config_factory, i
 
     assert not any(p.endswith('weeds.pt') for p in loads)
     assert instance._fault_state['code'] == 'ai_lost'
+
+
+def test_a_hailo_model_takes_its_names_from_the_matching_pt(owl_factory, config_factory, input_dir, models):
+    from utils import model_catalog
+    models_dir, _loads = models
+    (models_dir / 'zoo.hef').write_text('Architecture HEF was compiled for: HAILO8L\n')
+    model_catalog.adopt_bare_hefs(models_dir)            # as the dashboard's upload does
+    (models_dir / 'zoo.pt').write_bytes(b'pt')
+    instance, _ = build(owl_factory, config_factory, input_dir, 'gog')
+    hailo_unit(instance)
+    instance._model_path, instance._run_on = 'models/zoo', 'auto'
+    _model, order, _reason = instance._ai_build_order()
+    names = model_catalog.read_metadata(order[0].path)['names']
+    assert order[0].is_hailo and names == [FlakyModel.names[i] for i in sorted(FlakyModel.names)]

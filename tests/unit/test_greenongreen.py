@@ -488,6 +488,32 @@ class TestTrackingMode:
         mock_model.predict.assert_called_once()
         mock_model.track.assert_not_called()
 
+    @pytest.mark.parametrize('hybrid', [False, True])
+    @patch('utils.greenongreen.YOLO')
+    @patch('utils.greenonbrown.GreenOnBrown')
+    def test_predict_and_track_name_the_same_tracker(self, mock_gob_cls, mock_yolo_cls, tmp_path, hybrid):
+        """Tracking switched on a loaded model: the library reloads the model when
+        the tracker argument differs between calls, and a Hailo model cannot be
+        opened a second time."""
+        (tmp_path / 'model.pt').touch()
+        mock_model = make_mock_yolo()
+        tracked = MagicMock()
+        tracked.boxes = make_mock_boxes([], track_ids=None)
+        tracked.masks = None
+        mock_model.track.return_value = [tracked]
+        mock_yolo_cls.return_value = mock_model
+        image = np.zeros((480, 640, 3), dtype=np.uint8)
+        mock_gob_cls.return_value.inference.return_value = (None, [], [], image)
+
+        from utils.greenongreen import GreenOnGreen
+        gog = GreenOnGreen(model_path=str(tmp_path), tracking_enabled=False, hybrid_mode=hybrid)
+        gog.inference(image)
+        gog.tracking_enabled = True
+        gog.inference(image)
+
+        assert (mock_model.predict.call_args.kwargs['tracker']
+                == mock_model.track.call_args.kwargs['tracker'])
+
     @patch('utils.greenongreen.YOLO')
     def test_tracking_enabled_uses_track(self, mock_yolo_cls, tmp_path):
         """tracking_enabled=True calls model.track (not predict)."""
@@ -1126,3 +1152,22 @@ class TestShippedTrackerSettingsAgree:
             fields = re.search(level + r':\s*\{([^}]*)\}', block).group(1)
             in_js = {k: float(v) for k, v in re.findall(r'(\w+):\s*([\d.]+)', fields)}
             assert in_js == {k: float(v) for k, v in preset.items()}, level
+
+
+@patch('utils.greenongreen.YOLO')
+def test_a_class_chosen_by_number_stays_chosen_once_the_model_has_names(mock_yolo_cls, tmp_path):
+    """An unknown class widens the filter to every class, so it would spray them all."""
+    from utils.greenongreen import GreenOnGreen
+    (tmp_path / 'weeds.pt').touch()
+    mock_yolo_cls.return_value = make_mock_yolo()
+    mock_yolo_cls.return_value.names = {0: 'weed', 1: 'crop'}
+    gog = GreenOnGreen(model_path=str(tmp_path), detect_classes=['class 1'])
+    assert gog._detect_class_ids == [1]
+    assert gog.named_classes(['class 1', 'Weed', 'thistle']) == ['crop', 'Weed', 'thistle']
+
+
+@patch('utils.greenongreen.YOLO')
+def test_pt_class_names_are_in_class_order(mock_yolo_cls):
+    from utils.greenongreen import pt_class_names
+    mock_yolo_cls.return_value.names = {1: 'crop', 0: 'weed'}
+    assert pt_class_names('weeds.pt') == ['weed', 'crop']

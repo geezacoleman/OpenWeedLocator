@@ -315,6 +315,8 @@ def test_fix_lost_while_moving_hands_timing_to_a_live_controller(rig):
         r.gps.fix = False
         r.wait_for(lambda: r.owl.actuation_source == 'controller', 'the controller to take over')
         assert r.owl.speed_kmh == 7.0
+        # The delay itself arrives with the controller's next broadcast, up to a second later
+        r.wait_for(lambda: r.owl.delay >= 0.46, "the controller's delay to arrive")
         showing = r.show_card(seconds=0.3)
         assert 0.46 <= showing.on <= 0.5 + PROMPT_S
     finally:

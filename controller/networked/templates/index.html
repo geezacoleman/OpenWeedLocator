@@ -43,7 +43,7 @@
                 <span class="ou-sw"></span>
             </button>
             <button type="button" class="ou-card ou-prime" id="nozzleSwitch" aria-pressed="false">
-                <span class="txt"><span class="ttl">Blanket spray</span><span class="hint" id="blanketHint">Every nozzle on, detection off</span></span>
+                <span class="txt"><span class="ttl">All outputs on</span><span class="hint" id="blanketHint">Every output on, detection off</span></span>
                 <span class="ou-sw"></span>
             </button>
             <div class="ou-recrow">
@@ -163,8 +163,8 @@
             <button type="button" data-panel="camera" aria-selected="false"><span class="t">Camera</span></button>
             <button type="button" data-panel="collection" aria-selected="false"><span class="t">Data collection</span></button>
             <button type="button" data-panel="profiles" aria-selected="false"><span class="t">Profiles</span></button>
-            <button type="button" data-panel="spraying" aria-selected="false"><span class="t">Spraying</span></button>
-            <button type="button" data-panel="nozzles" aria-selected="false"><span class="t">Test nozzles</span></button>
+            <button type="button" data-panel="spraying" aria-selected="false"><span class="t">Actuation</span></button>
+            <button type="button" data-panel="nozzles" aria-selected="false"><span class="t">Test outputs</span></button>
             <button type="button" data-panel="noktura" aria-selected="false"><span class="t">Noktura</span></button>
             <button type="button" data-panel="maint" aria-selected="false"><span class="t">Maintenance</span></button>
             <button type="button" data-panel="assistant" aria-selected="false"><span class="t">Assistant</span></button>
@@ -202,15 +202,15 @@
                         <div class="ou-pcard" id="min-weed-size-slider-group" title="Detections smaller than this share of the camera frame are ignored.">
                             <span class="lbl">Smallest weed (share of the picture)</span>
                             <div class="ou-kstep" data-pstep="min_detection_area_percent" data-label="Smallest weed (%)"></div></div>
-                        <div class="ou-pcard" id="lut-sensitivity-slider-group" style="display:none;" title="Low: only the exact colours painted as weed are sprayed. High: anything close to them is sprayed.">
+                        <div class="ou-pcard" id="lut-sensitivity-slider-group" style="display:none;" title="Low: only the exact colours painted as weed are targeted. High: anything close to them is targeted.">
                             <span class="lbl">Painted sensitivity</span>
                             <div class="ou-kstep" data-pstep="lut_sensitivity" data-label="Painted sensitivity"></div>
                             <div class="lut-swatch-row">
-                                <div class="lut-coverage" title="Share of all colours this profile sprays at the current sensitivity">
+                                <div class="lut-coverage" title="Share of all colours this profile targets at the current sensitivity">
                                     <div class="lut-coverage-square"><div class="lut-coverage-fill" id="lutCoverageFill"></div></div>
                                     <span class="lut-coverage-text" id="lutCoverageText">--</span>
                                 </div>
-                                <img id="lutSwatchImg" class="lut-swatch" alt="Colours this profile sprays" style="display:none">
+                                <img id="lutSwatchImg" class="lut-swatch" alt="Colours this profile targets" style="display:none">
                             </div>
                         </div>
                     </div>
@@ -223,7 +223,7 @@
                             <div class="config-feed-hint" id="config-feed-hint">No picture</div>
                         </div>
                         <select id="config-preview-device" class="ou-select" aria-label="Preview OWL"><option value="" disabled>No OWLs connected</option></select>
-                        <button type="button" class="ou-btn ghost slim config-geo-btn" id="config-geometry-btn" onclick="toggleGeometryEditor()">Crop and spray zone</button>
+                        <button type="button" class="ou-btn ghost slim config-geo-btn" id="config-geometry-btn" onclick="toggleGeometryEditor()">Crop and actuation zone</button>
                     </div>
                     <div class="geo-multi" id="geo-multi" style="display:none;">
                         <div class="geo-multi-bar">
@@ -267,7 +267,7 @@
                             <button type="button" data-stability="medium">Medium</button>
                             <button type="button" data-stability="high">High</button>
                         </div></div>
-                    <div class="ou-f"><span class="lbl">Spray a lost weed for (frames)</span>
+                    <div class="ou-f"><span class="lbl">Keep acting on a lost weed for (frames)</span>
                         <div class="ou-kstep" id="trackPersist"></div></div>
                     <div class="ou-f"><span class="lbl">Remember a lost track for (frames)</span>
                         <div class="ou-kstep" id="trackBuffer"></div>
@@ -279,7 +279,7 @@
                         <div class="ou-kstep" data-pstep="confidence" data-step="1" data-label="AI confidence (%)"></div></div>
                     <div class="ou-f"><span class="lbl">Crop buffer (px) <span class="ou-why" hidden></span></span>
                         <div class="ou-kstep" data-pstep="crop_buffer_px" data-step="1" data-label="Crop buffer (px)"></div></div>
-                    <p class="ou-hint">Lower confidence sprays more. The crop buffer keeps colour detection this far from crop the AI found (Hybrid).</p>
+                    <p class="ou-hint">Lower confidence targets more. The crop buffer keeps colour detection this far from crop the AI found (Hybrid).</p>
                 </div>
             </div>
             <div data-widget-slot="ai_after_classes" class="widget-slot"></div>
@@ -296,7 +296,7 @@
                 <div class="ou-f"><span class="lbl">Lock colour to this light</span>
                     <button type="button" class="ou-btn navy slim" id="camCalibrate">Calibrate white balance</button>
                     <span class="ou-hint">Point the cameras at the crop, then tap.</span></div>
-                <div class="ou-f"><span class="lbl">Crop and spray zone</span>
+                <div class="ou-f"><span class="lbl">Crop and actuation zone</span>
                     <button type="button" class="ou-btn ghost slim" id="camGeometry">Adjust on the live view</button>
                     <span class="ou-hint">Opens Colour tuning with the camera pictures.</span></div>
                 <div class="ou-f"><span class="lbl">Rotate <span class="ou-lab warn">Restarts the OWLs</span></span>
@@ -349,7 +349,7 @@
 
         <!-- Spraying: speed-adaptive actuation -->
         <div class="ou-panel" id="panel-spraying">
-            <div class="ou-panel-head"><h2>Spraying</h2><small>Speed-adaptive timing, all OWLs</small></div>
+            <div class="ou-panel-head"><h2>Actuation</h2><small>Speed-adaptive timing, all OWLs</small></div>
             <div class="gauges-body ou-card" style="padding:8px 10px">
                 <div class="gauge-container">
                     <svg class="gauge-svg" viewBox="0 0 140 90"><path class="gauge-arc-bg" d="" id="speed-gauge-bg"></path><path class="gauge-arc-fill speed" d="" id="speed-gauge-fill"></path></svg>
@@ -362,29 +362,29 @@
                 </div>
                 <div class="gauge-container">
                     <svg class="gauge-svg" viewBox="0 0 140 90"><path class="gauge-arc-bg" d="" id="duration-gauge-bg"></path><path class="gauge-arc-fill duration-normal" d="" id="duration-gauge-fill"></path></svg>
-                    <div class="gauge-value" id="duration-gauge-value">--</div><div class="gauge-unit">ms</div><div class="gauge-label">Spray time</div>
+                    <div class="gauge-value" id="duration-gauge-value">--</div><div class="gauge-unit">ms</div><div class="gauge-label">Actuation time</div>
                 </div>
             </div>
             <div class="coverage-warning" id="coverage-warning"></div>
             <div id="offsetNotice"></div>
-            <div class="ou-f" style="max-width:420px"><span class="lbl">Nozzles behind the camera (cm)</span>
+            <div class="ou-f" style="max-width:420px"><span class="lbl">Outputs behind the camera (cm)</span>
                 <div class="ou-kstep" id="nozzleOffset"></div>
-                <p class="ou-hint">Measure along the ground from the middle of the camera's view back to the spray line. With a GPS speed, each spray waits this distance of travel. 0 = nozzles spray where the camera looks.</p>
+                <p class="ou-hint">Measure along the ground from the middle of the camera's view back to where the outputs act. With a GPS speed, each actuation waits this distance of travel. 0 = outputs act where the camera looks.</p>
                 <p class="ou-why" hidden></p></div>
-            <div class="ou-f" style="max-width:420px"><span class="lbl">Spray length (cm)</span>
+            <div class="ou-f" style="max-width:420px"><span class="lbl">Actuation length (cm)</span>
                 <div class="ou-kstep" id="sprayLength"></div>
                 <p class="ou-why" hidden></p></div>
             <div class="ou-stats">
-                <div><span>Spray time</span><b id="actuation-duration-value">--</b></div>
+                <div><span>Actuation time</span><b id="actuation-duration-value">--</b></div>
                 <div><span>Delay</span><b id="actuation-delay-value">--</b></div>
                 <div><span>Timing from</span><b><span class="actuation-source config" id="actuation-source-value">Config</span></b></div>
             </div>
         </div>
 
-        <!-- Test nozzles -->
+        <!-- Test outputs -->
         <div class="ou-panel" id="panel-nozzles">
-            <div class="ou-panel-head"><h2>Test nozzles</h2><small data-scope-label>All OWLs</small></div>
-            <button type="button" class="ou-hold" id="holdSpray">Hold to spray every nozzle<small>Stops when you let go, or after 10 s</small></button>
+            <div class="ou-panel-head"><h2>Test outputs</h2><small data-scope-label>All OWLs</small></div>
+            <button type="button" class="ou-hold" id="holdSpray">Hold outputs on<small>Stops when you let go, or after 10 s</small></button>
             <div class="ou-stack" id="nozzleTest"></div>
         </div>
 
