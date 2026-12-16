@@ -191,6 +191,44 @@ def check_models(browser, problems):
     STATE.update(before)
 
 
+def check_start_answer(browser, problems):
+    """Start and All outputs on say what the OWL did with the request, not
+    that it was sent."""
+    before = dict(STATE)
+    for command in ('set_detection_enable', 'set_detection_mode'):
+        getattr(FAKE['mqtt'], command).return_value = {'success': True, 'message': 'sent'}
+    refused = {'request': 'off', 'effective': 'off', 'reason': 'firstboot', 'reason_text': 'Setup not finished'}
+    notice = 'Finish setup in the OWL app to use detection.'
+    STATE.update(detection_enable=False, detection_mode=1, offset_configured=True, spray=refused)
+    page = browser.new_page(viewport={'width': 1280, 'height': 800})
+    page.add_init_script("window.__toasts = [];")
+    page.goto(BASE_URL + '/')
+    page.wait_for_function("document.getElementById('stateText').textContent !== 'Connecting'")
+    page.evaluate("""() => { const real = window.showNotification;
+        window.showNotification = function (...a) { window.__toasts.push(a); return real.apply(this, a); }; }""")
+
+    def press(call):
+        page.evaluate('() => { window.__toasts = []; }')
+        page.evaluate('() => ' + call)
+        return page.evaluate('() => window.__toasts')
+
+    if notice not in page.inner_text('#fieldNotices'):
+        problems.append('start: the Dashboard does not say setup has to be finished')
+    for call in ('startDetection()', 'startAllNozzles()'):
+        toasts = press(call)
+        if any(t[2] == 'success' for t in toasts) or toasts[-1][1:3] != [notice, 'warning']:
+            problems.append(f'start: {call} refused by the OWL showed {toasts}')
+    shot(page, 'start_refused')
+
+    STATE.update(spray={'request': 'spot', 'effective': 'spot', 'reason': None, 'reason_text': ''})
+    toasts = press('startDetection()')
+    if toasts[-1][1:3] != ['Detection started', 'success']:
+        problems.append(f'start: accepted by the OWL showed {toasts}')
+    page.close()
+    STATE.clear()
+    STATE.update(before)
+
+
 def run_checks():
     from playwright.sync_api import sync_playwright
     serve(build_app())
@@ -396,6 +434,7 @@ def run_checks():
         if errors:
             problems.append(f'narrow: JS errors {errors}')
         check_models(browser, problems)
+        check_start_answer(browser, problems)
         browser.close()
 
     shutil.rmtree(TMP, ignore_errors=True)

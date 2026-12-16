@@ -694,7 +694,7 @@
     // to press. A fault that is still active has its own notice.
     const SPRAY_REASONS = {
         switch_off: 'Switch is off. Turn it on to detect.',
-        firstboot: 'Detection is off while setup runs.',
+        firstboot: 'Finish setup in the OWL app to use detection.',
         setup_finished: 'Setup finished. Detection is off.',
         link_lost: 'All outputs on stopped: lost contact with the controller.',
     };

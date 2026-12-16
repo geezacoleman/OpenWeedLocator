@@ -109,6 +109,11 @@ do_otp() {
     command -v "$FW_CRYPTO" >/dev/null 2>&1 || fail "$FW_CRYPTO not found. Install the rpi-fw-crypto package, or build raspberrypi/utils/rpifwcrypto (cmake)."
     [[ -e /dev/vcio_crypto || -e /dev/vcio ]] || fail "no firmware crypto device (/dev/vcio_crypto); is this a Raspberry Pi 5 / CM5?"
 
+    # A bootloader from before the key service rejects every call. A slot that
+    # cannot be read is not a blank slot: stop before anything is generated.
+    "$FW_CRYPTO" get-num-otp-keys >/dev/null 2>&1 \
+        || fail "Bootloader too old for the hardware key. Nothing written. Run: sudo rpi-eeprom-update -a, then restart."
+
     install -d -m 755 "$IDENTITY_DIR"
     local status
     status=$("$FW_CRYPTO" get-key-status "$KEY_ID" 2>&1 || true)

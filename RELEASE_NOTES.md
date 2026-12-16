@@ -3,6 +3,23 @@
 What changed in each release, newest first. The OWL app shows the entry for a
 release before you install it.
 
+## 3.30.2
+
+OWLs built by Noktura now show the picture the right way up and with truer
+colours, without any set-up.
+
+- OWLs built by Noktura: the Auto rotation setting turns the picture 180 degrees. A rotation you chose yourself stays.
+- After updating one of these OWLs, check that output 1 is on the left of the live picture and on the left of your machine.
+- If you swapped your output wiring to suit an upside-down picture, swap it back, or set Rotate to 0 under Camera.
+- OWLs built by Noktura: automatic white balance now suits the lens, so pictures no longer turn red or purple. Locked colours stay as they are.
+- To use the new automatic colours after locking them, set White balance to Auto under Camera.
+- Start detection and All outputs on no longer say they worked when the OWL refused. They give the reason.
+- A new OWL says to finish setup in the app before using detection.
+
+### Security and privacy
+
+None.
+
 ## 3.30.1
 
 - White balance: hold plain white paper in front of the camera and press Calibrate. The OWL measures the paper and locks the colour.

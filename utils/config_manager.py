@@ -18,11 +18,12 @@ GREENONBROWN_PARAMS = frozenset({
     'lut_sensitivity',
 })
 
-# Per-unit MOUNT geometry. Lives in GEOMETRY.ini (device-resident), NOT in named
-# detection configs. Single source of truth for both the recompute trigger and the
-# geometry-strip on named saves.
+# Per-unit MOUNT geometry, and the lens the unit is built with. Lives in
+# GEOMETRY.ini (device-resident), NOT in named detection configs. Single source
+# of truth for both the recompute trigger and the geometry-strip on named saves.
 GEOMETRY_SECTION_KEYS = {
-    'Camera': {'crop_left', 'crop_right', 'crop_top', 'crop_bottom'},
+    'Camera': {'crop_left', 'crop_right', 'crop_top', 'crop_bottom', 'auto_rotation',
+               'awb_red_correction', 'awb_blue_correction'},
     'System': {'actuation_top', 'actuation_bottom'},
 }
 GEOMETRY_KEYS = frozenset(k for keys in GEOMETRY_SECTION_KEYS.values() for k in keys)
@@ -416,7 +417,8 @@ class ConfigValidator:
             'optional_keys': {'exp_compensation', 'crop_factor_horizontal', 'crop_factor_vertical', 'camera_type',
                               'allow_high_resolution',
                               'crop_left', 'crop_right', 'crop_top', 'crop_bottom',
-                              'awb_mode', 'awb_red_gain', 'awb_blue_gain', 'rotation',
+                              'awb_mode', 'awb_red_gain', 'awb_blue_gain', 'rotation', 'auto_rotation',
+                              'awb_red_correction', 'awb_blue_correction',
                               # 'auto' or a number - string key, optional_keys only
                               'max_gain'}
         },

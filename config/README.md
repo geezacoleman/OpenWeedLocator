@@ -84,7 +84,9 @@ All algorithms except `gog`, `gog-hybrid`, and `hsv` use the `[GreenOnBrown]` th
 | `awb_mode` | `auto` | `auto`, `daylight`, `cloudy`, `tungsten`, `fluorescent`, `indoor`, `manual` | White balance. `auto` matches rpicam-hello. Presets pin the colour temperature to a narrow window of the Pi tuning file and render Arducam IMX296 modules red. `manual` disables auto white balance and applies the gains below; "Calibrate white balance" on the dashboard/app fills them in. Applied live (no restart) on picamera2 |
 | `awb_red_gain` | `2.0` | 0.1 to 8.0 (float) | Red colour gain, used only when `awb_mode = manual`. Higher = redder |
 | `awb_blue_gain` | `2.0` | 0.1 to 8.0 (float) | Blue colour gain, used only when `awb_mode = manual` |
-| `rotation` | `auto` | `auto`, `0`, `180` | Image rotation. `auto` is upright for the Global Shutter camera (imx296, OWL 3.0 mount) and `180` for the classic enclosure (HQ/CM3 mount upside down). Restart to apply |
+| `rotation` | `auto` | `auto`, `0`, `180` | Image rotation. `auto` is upright for the Global Shutter camera (imx296, OWL 3.0 mount) and `180` for the classic enclosure (HQ/CM3 mount upside down), unless `GEOMETRY.ini` has `auto_rotation`. Restart to apply |
+| `auto_rotation` | not set | `0`, `180` | `GEOMETRY.ini` only. What `rotation = auto` means on this OWL |
+| `awb_red_correction`, `awb_blue_correction` | not set | 0.2 to 5.0 (float) | `GEOMETRY.ini` only. Multiply the gains auto white balance and the presets choose, to suit the lens. Not used when `awb_mode = manual` |
 | `crop_left` | `0.02` | 0.0 to 0.49 (float) | Fraction of image width cropped from the left edge |
 | `crop_right` | `0.02` | 0.0 to 0.49 (float) | Fraction of image width cropped from the right edge |
 | `crop_top` | `0.02` | 0.0 to 0.49 (float) | Fraction of image height cropped from the top edge |

@@ -194,6 +194,60 @@ class TestAwbModeValidator:
 
 
 @pytest.mark.unit
+class TestLensCorrection:
+    """_open_camera: auto white balance corrected for the lens through the
+    sensor's own tuning file."""
+
+    @pytest.fixture
+    def picamera2(self, monkeypatch):
+        cam2 = MagicMock()
+        cam2.side_effect = lambda *a, **k: MagicMock(camera_properties={'Model': 'imx296'})
+        self.awb = {'sensitivity_r': 1.0, 'sensitivity_b': 1.0}
+        self.tuning = {'algorithms': [{'rpi.awb': self.awb}]}
+        cam2.load_tuning_file.return_value = self.tuning
+        cam2.find_tuning_algo.return_value = self.awb
+        monkeypatch.setattr(vm, 'Picamera2', cam2, raising=False)
+        return cam2
+
+    def _open(self, red, blue):
+        stub = MagicMock()
+        return PiCamera2Stream._open_camera(stub, 0, red, blue), stub.logger
+
+    def test_no_correction_opens_the_camera_as_before(self, picamera2):
+        self._open(1.0, 1.0)
+        assert picamera2.call_args_list == [((0,), {})]
+        picamera2.load_tuning_file.assert_not_called()
+
+    def test_correction_goes_into_the_tuning_of_this_sensor(self, picamera2):
+        self._open(0.55, 1.06)
+        picamera2.load_tuning_file.assert_called_once_with('imx296.json')
+        picamera2.find_tuning_algo.assert_called_once_with(self.tuning, 'rpi.awb')
+        assert self.awb == {'sensitivity_r': 0.55, 'sensitivity_b': 1.06}
+        assert picamera2.call_args_list == [((0,), {}), ((0,), {'tuning': self.tuning})]
+
+    def test_first_camera_is_closed_and_libcamera_not_asked_for_the_list(self, picamera2):
+        """global_camera_info() before opening makes libcamera ignore the
+        tuning; a camera left open makes the second open fail."""
+        first = MagicMock(camera_properties={'Model': 'imx296'})
+
+        def open_camera(*args, **kwargs):
+            if 'tuning' in kwargs:
+                first.close.assert_called_once()
+                return 'corrected'
+            return first
+        picamera2.side_effect = open_camera
+        assert self._open(0.55, 1.06)[0] == 'corrected'
+        picamera2.global_camera_info.assert_not_called()
+
+    def test_no_tuning_file_still_gives_a_camera(self, picamera2):
+        picamera2.load_tuning_file.side_effect = RuntimeError('Tuning file not found')
+        camera, logger = self._open(0.55, 1.06)
+        assert camera.camera_properties['Model'] == 'imx296'
+        camera.close.assert_not_called()
+        logger.error.assert_called_once()
+
+
+@pytest.mark.unit
 class TestRotationResolution:
     """Camera rotation (v3.11.1): the historical hardcoded 180 flip belongs
     to the classic enclosure (HQ/CM3 mounted upside down); GS (imx296)

@@ -325,7 +325,7 @@ FRAME_WAIT_S = 1.0
 class PiCamera2Stream:
     def __init__(self, src=0, resolution=(416, 320), exp_compensation=-2,
                  awb_mode='auto', awb_red_gain=2.0, awb_blue_gain=2.0,
-                 rotation='auto', **kwargs):
+                 rotation='auto', awb_correction=(1.0, 1.0), **kwargs):
         self.logger = LogManager.get_logger(__name__)
         self.name = 'Picamera2Stream'
         self.logger.info(f'Camera type: {self.name}')
@@ -379,7 +379,7 @@ class PiCamera2Stream:
         self.controls.update(kwargs)
 
         # Initialize the camera
-        self.camera = Picamera2(src)
+        self.camera = self._open_camera(src, *awb_correction)
         self.camera_model = self.camera.camera_properties['Model']
 
         if self.camera_model == 'imx296':
@@ -422,6 +422,28 @@ class PiCamera2Stream:
             message = (f"The actual frame size ({self.frame_width}x{self.frame_height}) "
                        f"differs from the expected resolution ({resolution[0]}x{resolution[1]}).")
             self.logger.warning(message)
+
+    def _open_camera(self, src, red, blue):
+        """Open the camera, with auto white balance corrected for its lens.
+
+        red and blue multiply the gains auto (and the presets) choose; locked
+        gains are used as they are. The tuning file is named after the sensor,
+        so the camera is opened once to ask. Not Picamera2.global_camera_info():
+        after that call libcamera ignores the tuning. Without the correction
+        the OWL still runs, with the standard colours."""
+        camera = Picamera2(src)
+        if (red, blue) == (1.0, 1.0):
+            return camera
+        try:
+            tuning = Picamera2.load_tuning_file(f"{camera.camera_properties['Model']}.json")
+            awb = Picamera2.find_tuning_algo(tuning, 'rpi.awb')
+            awb['sensitivity_r'], awb['sensitivity_b'] = red, blue
+        except Exception as e:
+            self.logger.error(f'White balance correction not applied: {e!r}')
+            return camera
+        camera.close()
+        self.logger.info(f'[INFO] Auto white balance corrected: red x{red:g}, blue x{blue:g}')
+        return Picamera2(src, tuning=tuning)
 
     def _resolve_rotation(self, rotation, camera_model):
         """Sensor mounting differs between OWL builds: the classic enclosure
@@ -656,7 +678,8 @@ LEGACY_AWB_MODES = {
 class PiCameraStream:
     def __init__(self, resolution=(416, 320), exp_compensation=-2,
                  awb_mode='auto', awb_red_gain=2.0, awb_blue_gain=2.0,
-                 rotation='auto', **kwargs):
+                 rotation='auto', awb_correction=None, **kwargs):
+        # awb_correction: not possible on this older camera library
         self.logger = LogManager.get_logger(__name__)
         self.name = 'PicameraStream'
         self.logger.info(f'Camera type: {self.name}')

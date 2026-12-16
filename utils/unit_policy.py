@@ -9,6 +9,16 @@ import os
 
 FACTORY_MARKER = '/etc/owl-release/factory'
 
+# How the camera of a factory unit is fitted: upside down, behind a 2.8 mm lens
+# that passes more red than the sensor's own tuning expects. Kept here, not
+# written to the unit, so an update reaches units already built. The same keys
+# in GEOMETRY.ini win.
+FACTORY_CAMERA = {
+    'auto_rotation': '180',
+    'awb_red_correction': 0.55,
+    'awb_blue_correction': 1.06,
+}
+
 AGENT_OFF_BUILDER = ('The assistant is off on this unit. To turn it on, set '
                      'enable = True under [Agent] in config/CONTROLLER.ini '
                      'and restart.')
@@ -18,6 +28,11 @@ AGENT_OFF_FACTORY = 'The assistant is not available on this unit.'
 def is_factory_unit():
     """True on a unit built by Noktura (owl_setup.sh --factory)."""
     return os.path.exists(os.environ.get('OWL_FACTORY_MARKER', FACTORY_MARKER))
+
+
+def camera_default(key, fallback):
+    """The factory value of a [Camera] key on a factory unit, else fallback."""
+    return FACTORY_CAMERA[key] if is_factory_unit() else fallback
 
 
 def agent_enabled(config):

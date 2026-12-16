@@ -205,6 +205,22 @@ function isHardwareLocked(control) {
    Detection Controls
    -------------------------------------------------------------------------- */
 
+/* The OWL decides whether a request is followed, so its answer is read back
+   before saying it worked. Resolves to '' when `mode` was accepted, or to the
+   reason it was not. */
+function whyNotStarted(mode) {
+    const giveUpAt = Date.now() + 2000;
+    const look = () => fetch('/api/system_stats', { cache: 'no-store' })
+        .then(r => r.json())
+        .then(d => {
+            const spray = d && d.spray;
+            if (!spray || spray.request === mode) return '';
+            if (Date.now() < giveUpAt) return new Promise(done => setTimeout(done, 250)).then(look);
+            return window.OwlUI.sprayNotice(d) || spray.reason_text || 'No answer from the OWL. Try again.';
+        });
+    return look();
+}
+
 function startDetection() {
     if (isHardwareLocked('detection')) {
         showNotification(
@@ -226,12 +242,13 @@ function startDetection() {
     return apiRequest('/api/detection/start', { method: 'POST' })
         .then(response => response.json())
         .then(data => {
-            if (data.success) {
-                showNotification('Success', data.message || 'Detection started', 'success');
-                updateSystemStats();
-            } else {
-                throw new Error(data.message || 'Failed to start detection');
-            }
+            if (!data.success) throw new Error(data.error || 'Failed to start detection');
+            return whyNotStarted('spot');
+        })
+        .then(why => {
+            if (why) showNotification('Detection is off', why, 'warning');
+            else showNotification('Success', 'Detection started', 'success');
+            updateSystemStats();
         })
         .catch(error => {
             showNotification('Error', error.message || 'Failed to start detection', 'error');
@@ -502,12 +519,13 @@ function startAllNozzles() {
     return apiRequest('/api/nozzles/all-on', { method: 'POST' })
         .then(response => response.json())
         .then(data => {
-            if (data.success) {
-                showNotification('Warning', 'All outputs on, detection off', 'warning');
-                updateSystemStats();
-            } else {
-                throw new Error(data.message || 'Could not turn outputs on');
-            }
+            if (!data.success) throw new Error(data.error || 'Could not turn outputs on');
+            return whyNotStarted('blanket');
+        })
+        .then(why => {
+            if (why) showNotification('Outputs are off', why, 'warning');
+            else showNotification('Warning', 'All outputs on, detection off', 'warning');
+            updateSystemStats();
         })
         .catch(error => {
             showNotification('Error', error.message || 'Could not turn outputs on', 'error');

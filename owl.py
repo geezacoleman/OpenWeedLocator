@@ -96,7 +96,7 @@ try:
     from utils.log_manager import LogManager, MQTTLogHandler
     from utils import net_watchdog
     from utils.shared_types import Sensitivity
-    from utils import spray_mode
+    from utils import spray_mode, unit_policy
     from utils import ai_capability, model_catalog
     from utils.paths import home_dir
     from utils.gps_manager import GPSState, TrackRecorder, nrf91_command, nrf91_start_gps
@@ -320,6 +320,20 @@ class Owl:
         self.awb_mode = self.config.get('Camera', 'awb_mode', fallback='auto').lower()
         self.awb_red_gain = self.config.getfloat('Camera', 'awb_red_gain', fallback=2.0)
         self.awb_blue_gain = self.config.getfloat('Camera', 'awb_blue_gain', fallback=2.0)
+        # Auto corrected for the lens this OWL is built with: GEOMETRY.ini, or
+        # the factory's value on a factory unit
+        correction = []
+        for key in ('awb_red_correction', 'awb_blue_correction'):
+            try:
+                value = self.config.getfloat('Camera', key,
+                                             fallback=unit_policy.camera_default(key, 1.0))
+            except ValueError:
+                value = 0.0
+            if not 0.2 <= value <= 5.0:
+                self.logger.error(f'{key} must be 0.2 to 5.0. Using 1.0')
+                value = 1.0
+            correction.append(value)
+        self.awb_correction = tuple(correction)
         # Profiles saved before the WB keys existed lack them; write the
         # resolved values back so the next save persists them and the kiosk
         # config editor (renders present keys only) shows the WB fields.
@@ -343,6 +357,12 @@ class Owl:
         # enclosure (HQ/CM3 mounted upside down); 0|180 overrides per unit
         self.camera_rotation = self.config.get('Camera', 'rotation',
                                                fallback='auto').strip().lower()
+        # What auto means for the way this OWL is built, from the same places
+        if self.camera_rotation == 'auto':
+            mounted = self.config.get('Camera', 'auto_rotation',
+                                      fallback=unit_policy.camera_default('auto_rotation', '')).strip()
+            if mounted in ('0', '180'):
+                self.camera_rotation = mounted
 
         # BOARD pins this unit's own GPS hardware uses ([GPS] source = nrf91, or a
         # serial GPS on the Pi UART). A relay, LED or switch configured on one is
@@ -2266,7 +2286,8 @@ class Owl:
                                        awb_mode=self.awb_mode,
                                        awb_red_gain=self.awb_red_gain,
                                        awb_blue_gain=self.awb_blue_gain,
-                                       rotation=self.camera_rotation)
+                                       rotation=self.camera_rotation,
+                                       awb_correction=self.awb_correction)
             media_source.start()
 
             self.frame_width = media_source.frame_width

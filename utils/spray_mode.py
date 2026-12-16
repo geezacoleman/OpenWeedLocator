@@ -51,7 +51,7 @@ FAULT_PREFIX = 'fault:'
 
 # What a person reads. Sentence case, no codes.
 REASON_TEXT = {
-    FIRSTBOOT: 'Setup is running',
+    FIRSTBOOT: 'Setup not finished',
     SWITCH_OFF: 'Switch is off',
     LINK_LOST: 'Lost contact with the controller',
     'fault:camera_lost': 'Camera fault',
