@@ -607,7 +607,7 @@ const Shell = (function () {
     // ---------- spray timing geometry (Test outputs panel) ----------
     // Nozzle distance behind the camera and spray length: what travel
     // timing is worked out from when the OWL has a GPS speed.
-    const OFFSET_UNSET = '<b>Output distance not set.</b> Timing assumes outputs 30 cm behind the camera. ';
+    const OFFSET_UNSET = '<b>Output distance not set.</b> Timing assumes outputs level with the camera. ';
     let offsetStep = null;
     let lengthStep = null;
 

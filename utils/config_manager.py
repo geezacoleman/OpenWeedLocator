@@ -37,7 +37,12 @@ AUTOSAVE_CONFIG = 'config_autosave.ini'
 # .ini files in config/ that are not detection profiles. CONTROLLER.ini holds
 # the device token and broker settings: as the "active config" the dashboard
 # would hand it to anyone who asks (GET /api/config).
-NON_PROFILE_FILES = frozenset({'CONTROLLER.ini', GEOMETRY_FILE})
+CONTROLLER_FILE = 'CONTROLLER.ini'
+NON_PROFILE_FILES = frozenset({CONTROLLER_FILE, GEOMETRY_FILE})
+
+# The device token and the cloud and rig logins. They never leave CONTROLLER.ini.
+PRIVATE_SECTIONS = frozenset({'Security', 'Cloud'})
+PRIVATE_KEYS = frozenset({'broker_password'})
 
 
 def config_profile_path(config_dir, name):
@@ -90,27 +95,101 @@ def strip_geometry_keys(config_dict):
     return out
 
 
+def _as_dict(config):
+    return {section: dict(config.items(section, raw=True)) for section in config.sections()}
+
+
+def _read_raw(path):
+    """An .ini as a ConfigParser. Empty if it can't be read."""
+    cp = ConfigParser(interpolation=None)
+    cp.optionxform = str
+    try:
+        cp.read(path)
+    except (ConfigParserError, UnicodeDecodeError) as e:
+        logger.warning(f"Could not read {os.path.basename(str(path))}: {e}")
+        return ConfigParser()
+    return cp
+
+
+def strip_unit_settings(config_dict, config_dir=None):
+    """Copy of a {section: {key: value}} dict without this OWL's own settings.
+
+    The running config is the profile with CONTROLLER.ini merged on top, so
+    saving or serving it as it is would hand out the device token. The private
+    parts are always left out. With config_dir, so is every key that folder's
+    CONTROLLER.ini holds: it is read last, so a profile's copy has no effect.
+    A key it does not hold stays, because the profile is then its only home.
+    """
+    held = {}
+    if config_dir is not None:
+        held = {section: {k.lower() for k in options}
+                for section, options in _as_dict(_read_raw(os.path.join(str(config_dir), CONTROLLER_FILE))).items()}
+    out = {}
+    for section, options in config_dict.items():
+        if section in PRIVATE_SECTIONS:
+            continue
+        drop = PRIVATE_KEYS | held.get(section, set())
+        kept = {k: v for k, v in options.items() if k.lower() not in drop}
+        if kept or not options:
+            out[section] = kept
+    return out
+
+
+def without_unit_settings(config, config_dir=None):
+    """A new ConfigParser to write to a profile: strip_unit_settings of `config`."""
+    cp = ConfigParser(interpolation=None)
+    cp.optionxform = str
+    cp.read_dict(strip_unit_settings(_as_dict(config), config_dir))
+    return cp
+
+
+def clean_profiles(config_dir):
+    """Take the private settings out of profiles that older software saved
+    with them. Returns the names of the files it rewrote; a profile without
+    any is left as it is, comments included."""
+    cleaned = []
+    for path in sorted(Path(config_dir).glob('*.ini')):
+        if config_profile_path(str(config_dir), path.name) is None:
+            continue
+        profile = _read_raw(path)
+        sections = _as_dict(profile)
+        if strip_unit_settings(sections) == sections:
+            continue
+        try:
+            atomic_write_config(path, without_unit_settings(profile, config_dir).write)
+            cleaned.append(path.name)
+        except OSError as e:
+            logger.error(f"Could not clean {path.name}: {e}")
+    return cleaned
+
+
 # config_unsaved_state cache: {(autosave_path, source_path): (a_mtime, s_mtime, result)}
 _UNSAVED_STATE_CACHE = {}
 
 
 def _config_signature(path):
     """Normalized {(section, key): value} signature of an .ini for content
-    comparison. Excludes [Meta], geometry keys, and the legacy min_detection_area
-    px key; numeric values compare as floats ('0' == '0.0'), everything else
+    comparison. Excludes [Meta], geometry keys, what CONTROLLER.ini holds and the
+    legacy min_detection_area px key; numeric values compare as floats ('0' == '0.0'), everything else
     case-insensitively ('True' == 'true')."""
     cp = ConfigParser()
     cp.optionxform = str
     cp.read(path)
+    sections = strip_unit_settings(_as_dict(cp), os.path.dirname(path))
+    # Locked gains left over from before do nothing while white balance is on auto
+    camera = sections.get('Camera', {})
+    if camera.get('awb_mode', 'auto').strip().lower() != 'manual':
+        camera.pop('awb_red_gain', None)
+        camera.pop('awb_blue_gain', None)
     sig = {}
-    for section in cp.sections():
+    for section, options in sections.items():
         if section == 'Meta':
             continue
         geom = GEOMETRY_SECTION_KEYS.get(section, set())
-        for key in cp.options(section):
-            if key in geom or key == 'min_detection_area':
+        for key, value in options.items():
+            if key in geom or key == 'min_detection_area' or (section, key) == ('Sensitivity', 'tuned'):
                 continue
-            value = cp.get(section, key, raw=True).strip()
+            value = value.strip()
             try:
                 norm = repr(float(value))
             except ValueError:
@@ -235,9 +314,10 @@ def seed_autosave(config_dir, source_path):
     basename = os.path.basename(source_path)
     if basename == AUTOSAVE_CONFIG or not os.path.isfile(source_path):
         return autosave_path
-    cp = ConfigParser()
-    cp.optionxform = str
-    cp.read(source_path)
+    loaded = ConfigParser()
+    loaded.optionxform = str
+    loaded.read(source_path)
+    cp = without_unit_settings(loaded)
     if not cp.has_section('Meta'):
         cp.add_section('Meta')
     cp.set('Meta', 'source', basename)
@@ -355,6 +435,84 @@ def write_ini_section(path, section, values):
     text = Path(path).read_text(encoding='utf-8') if os.path.exists(path) else ''
     new_text = update_ini_text(text, section, values)
     atomic_write_config(path, lambda f: f.write(new_text))
+
+
+def save_actuation(config_dir, section, values):
+    """Save output distance and timing where the next start reads them.
+
+    CONTROLLER.ini is read after the profile, so [Actuation] is saved there.
+    Setup also writes actuation_duration and delay there; while it holds them,
+    a [System] change has to be made in both. Unchanged values write nothing.
+    Returns the values written.
+    """
+    path = os.path.join(str(config_dir), CONTROLLER_FILE)
+    held = _as_dict(_read_raw(path)).get('Actuation', {})
+    if section == 'System':
+        values = {k: v for k, v in values.items() if k in ('actuation_duration', 'delay') and k in held}
+    elif section != 'Actuation':
+        return {}
+    changed = {k: str(v) for k, v in values.items() if not same_value(held.get(k), v)}
+    if changed:
+        write_ini_section(path, 'Actuation', changed)
+    return changed
+
+
+def same_value(a, b):
+    """'0' and '0.0' are the same setting; so are 'True' and 'true'."""
+    if a is None or b is None:
+        return False
+    try:
+        return float(a) == float(b)
+    except ValueError:
+        return str(a).strip().lower() == str(b).strip().lower()
+
+
+def _without_keys(text, section, keys):
+    """INI text without these keys of one section. Everything else stays."""
+    inside, kept = False, []
+    for line in text.splitlines():
+        if line.strip().startswith('['):
+            inside = line.strip() == f'[{section}]'
+        if not (inside and re.split(r'[=:]', line, maxsplit=1)[0].strip().lower() in keys):
+            kept.append(line)
+    return '\n'.join(kept) + '\n'
+
+
+# What a new OWL has. offset_cm is not among them: somebody has to measure it
+ACTUATION_DEFAULTS = {'actuation_duration': 0.15, 'delay': 0.0, 'actuation_length_cm': 10}
+
+
+def reset_actuation(config_dir):
+    """Output timing back to a new OWL's, and the distance back to not set."""
+    path = os.path.join(str(config_dir), CONTROLLER_FILE)
+    held = _as_dict(_read_raw(path)).get('Actuation')
+    if held is None:
+        return
+    text = _without_keys(Path(path).read_text(encoding='utf-8'), 'Actuation', {'offset_cm', 'min_speed_kmh'})
+    new_text = update_ini_text(text, 'Actuation', {k: v for k, v in ACTUATION_DEFAULTS.items() if k in held})
+    atomic_write_config(path, lambda f: f.write(new_text))
+
+
+def forget_setup_distance(config_dir):
+    """Once on each OWL: take out the 30 cm that setup wrote before 3.30.3 and
+    nobody measured, so that the OWL asks for the distance. The marker it
+    leaves lets a 30 cm set later stay. True when it was there."""
+    path = os.path.join(str(config_dir), CONTROLLER_FILE)
+    actuation = _as_dict(_read_raw(path)).get('Actuation')
+    if actuation is None or 'setup_distance_removed' in actuation:
+        return False
+    found = same_value(actuation.get('offset_cm'), 30)
+    try:
+        if found:
+            text = _without_keys(Path(path).read_text(encoding='utf-8'), 'Actuation', {'offset_cm'})
+            new_text = update_ini_text(text, 'Actuation', {'setup_distance_removed': True})
+            atomic_write_config(path, lambda f: f.write(new_text))
+        else:
+            write_ini_section(path, 'Actuation', {'setup_distance_removed': True})
+    except (OSError, UnicodeDecodeError) as e:
+        logger.warning(f"Output distance in {CONTROLLER_FILE} left as it is: {e}")
+        return False
+    return found
 
 
 class ConfigValidator:
@@ -658,7 +816,8 @@ class ConfigValidator:
             'optional_keys': {'image_loop_time'}
         },
         'Sensitivity': {
-            'optional_keys': {'active'}
+            # tuned: thresholds were changed by hand after the preset was chosen
+            'optional_keys': {'active', 'tuned'}
         },
         'Tracking': {
             'optional_keys': {'tracking_enabled', 'track_high_thresh', 'track_low_thresh',

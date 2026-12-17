@@ -39,12 +39,12 @@ from werkzeug.utils import secure_filename
 from utils.config_manager import (
     build_config_filename, parse_config_meta, strip_geometry_keys, GEOMETRY_FILE,
     stamp_config_meta, atomic_write_config, strip_legacy_min_area, ConfigValidator,
-    write_ini_section,
+    write_ini_section, strip_unit_settings,
 )
 # Shared with OWLs that time themselves from their own GPS
 from utils.shared_types import parse_switch
 from utils.paths import home_dir
-from utils.actuation import GPS_STALE_AFTER_S, SpeedAverager, ActuationCalculator, clamp_geometry
+from utils.actuation import DEFAULT_OFFSET_CM, GPS_STALE_AFTER_S, SpeedAverager, ActuationCalculator, clamp_geometry
 from utils.session_metadata import (clean_session_metadata, CAPTURE_PARAM_KEYS, COLLECT_CAPTURE_DEFAULTS,
                                     COLLECT_LANGUAGES, capture_settings_from, coerce_capture_value,
                                     ini_value, last_pick_values, load_last_pick, presets_from_config,
@@ -191,6 +191,14 @@ def reported_spray(state):
     return ('spot' if state.get('detection_enable') else 'off'), None, None
 
 
+def without_unit_secrets(payload):
+    """An OWL's published config without its token. OWLs before 3.30.3 could
+    send it, and the config routes here need no sign-in."""
+    if isinstance(payload, dict) and isinstance(payload.get('config'), dict):
+        return {**payload, 'config': strip_unit_settings(payload['config'])}
+    return payload
+
+
 class CentralController:
     """Central controller for managing multiple OWLs via MQTT"""
 
@@ -276,13 +284,13 @@ class CentralController:
         )
         self.actuation_calculator = ActuationCalculator(
             actuation_length_cm=self.config.getfloat('Actuation', 'actuation_length_cm', fallback=10.0),
-            offset_cm=self.config.getfloat('Actuation', 'offset_cm', fallback=30.0),
+            offset_cm=self.config.getfloat('Actuation', 'offset_cm', fallback=DEFAULT_OFFSET_CM),
             fallback_duration=self.config.getfloat('Actuation', 'actuation_duration', fallback=0.15),
             fallback_delay=self.config.getfloat('Actuation', 'delay', fallback=0.0),
             min_speed_kmh=self.config.getfloat('Actuation', 'min_speed_kmh',
                                                fallback=ActuationCalculator.MIN_SPEED),
         )
-        # False while the nozzle distance is still the 30 cm default nobody
+        # False while the nozzle distance is still the default nobody
         # entered; the Spraying panel and the Dashboard say so
         self.offset_configured = self.config.has_option('Actuation', 'offset_cm')
         self._actuation_state = {
@@ -644,7 +652,7 @@ class CentralController:
                 elif topic_type == 'status':
                     self.owls_state[device_id]['status'] = payload
                 elif topic_type == 'config':
-                    self.owls_state[device_id]['config'] = payload
+                    self.owls_state[device_id]['config'] = without_unit_secrets(payload)
                 else:
                     self.owls_state[device_id][topic_type] = payload
 
@@ -1237,9 +1245,8 @@ class CentralController:
         config_dict = {}
         for section in config.sections():
             config_dict[section] = dict(config[section])
-        # This route is open to the rig network. A unit's login to the rig's
-        # broker (3.30, [MQTT] broker_password) never leaves the unit.
-        config_dict.get('MQTT', {}).pop('broker_password', None)
+        # This route is open to the rig network
+        config_dict = strip_unit_settings(config_dict)
 
         return {
             'config': config_dict,
@@ -2971,6 +2978,7 @@ def save_to_config_library():
         new_config = strip_geometry_keys(data['config'])
         # Legacy px min-area key never round-trips into new files (percent is canonical)
         new_config = strip_legacy_min_area(new_config)
+        new_config = strip_unit_settings(new_config)
         new_config.pop('Meta', None)  # never round-trip [Meta]; re-stamped below
         for section, options in new_config.items():
             if not config.has_section(section):

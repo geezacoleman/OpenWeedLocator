@@ -913,6 +913,7 @@ class TestConfigParamRoutes:
         """Test nozzles panel: [Actuation] offset_cm through /api/config/section."""
         import configparser
         client, dashboard, tmp_dir = standalone_test_client
+        dashboard.controller_ini_path = str(tmp_dir / 'CONTROLLER.ini')
         _stabilize_mqtt(dashboard)
         sent = []
         dashboard.mqtt_client._send_command = (
@@ -922,9 +923,9 @@ class TestConfigParamRoutes:
         assert resp.status_code == 200 and resp.get_json()['success'] is True
         assert sent == [{'action': 'set_config_section', 'section': 'Actuation',
                          'params': {'offset_cm': '45'}}]
-        active = (tmp_dir / 'active_config.txt').read_text().strip()
+        # with the OWL's own settings: CONTROLLER.ini is read after the profile
         saved = configparser.ConfigParser()
-        saved.read(tmp_dir / os.path.basename(active))
+        saved.read(dashboard.controller_ini_path)
         assert saved.get('Actuation', 'offset_cm') == '45'
 
     @pytest.mark.parametrize('value, sent_value', [(-3, '0'), (900, '200')])

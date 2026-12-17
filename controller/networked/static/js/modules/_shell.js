@@ -420,7 +420,7 @@ const Shell = (function () {
         const who = (o) => many ? (o.friendly_name || o._id) + ': ' : '';
         // Travel timing is running on a nozzle distance nobody entered
         if (typeof offsetUnset === 'function' && offsetUnset()) {
-            out.push(U.notice('warn', '<b>Output distance not set.</b> Timing assumes outputs 30 cm behind the camera. ' +
+            out.push(U.notice('warn', '<b>Output distance not set.</b> Timing assumes outputs level with the camera. ' +
                 '<button type="button" class="lnk" data-act="offset">Set it ›</button>'));
         }
         if (brokerLoginError) out.push(U.notice('bad', U.esc(brokerLoginError)));

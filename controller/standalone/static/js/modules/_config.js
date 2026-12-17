@@ -133,7 +133,7 @@ async function saveConfig() {
 }
 
 async function resetToDefault() {
-    if (!await showConfigConfirmModal('Reset', 'Reset to default config?')) return;
+    if (!await showConfigConfirmModal('Reset', 'Reset to default? The output distance has to be set again.')) return;
     try {
         const response = await fetch('/api/config/reset-default', { method: 'POST' });
         const data = await response.json();

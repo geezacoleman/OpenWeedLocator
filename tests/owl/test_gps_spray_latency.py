@@ -116,11 +116,14 @@ def test_speed_spikes_while_parked_never_delay_a_spray(rig):
 # Moving: the timing the fix must not break
 # --------------------------------------------------------------------------
 
+AT_30_CM = [('Actuation', 'offset_cm', '30')]
+
+
 @pytest.mark.parametrize('kmh, travel_s', [(10.0, 0.108), (3.0, 0.36)])
 def test_moving_delays_the_spray_by_the_travel_time(rig, kmh, travel_s):
     """Nozzle 30 cm behind the camera: the relay switches when the weed gets
     there, neither at once nor later."""
-    r = rig(gps=True, speed_kmh=kmh)
+    r = rig(gps=True, speed_kmh=kmh, overrides=AT_30_CM)
     r.wait_for_moving(kmh)
     assert r.owl.delay == pytest.approx(travel_s, abs=0.01)
 
@@ -135,7 +138,7 @@ def test_dropped_readings_at_speed_keep_travel_timing(rig):
     """The opposite fault: at 10 km/h a reading of 0 now and then must not
     hand timing back to the fixed values (delay 0 sprays 30 cm early)."""
     start = time.monotonic()
-    r = rig(gps=True, speed_kmh=10.0)
+    r = rig(gps=True, speed_kmh=10.0, overrides=AT_30_CM)
     r.wait_for_moving(10.0)
     # 0.4 s of zeros in every 3 s: at most one of the once-a-second samples
     r.gps.speed_kmh = lambda: 0.0 if (time.monotonic() - start) % 3.0 < 0.4 else 10.0
@@ -151,7 +154,7 @@ def test_dropped_readings_at_speed_keep_travel_timing(rig):
 
 def test_stopping_goes_back_to_spraying_at_once(rig):
     """Driving, then parked on a fix that still reads 0.6 km/h."""
-    r = rig(gps=True, speed_kmh=8.0)
+    r = rig(gps=True, speed_kmh=8.0, overrides=AT_30_CM)
     r.wait_for_moving(8.0)
     assert r.owl.delay > 0.1
 
@@ -164,7 +167,7 @@ def test_stopping_goes_back_to_spraying_at_once(rig):
 
 
 def test_antenna_unplugged_while_moving_restores_config_timing(rig):
-    r = rig(gps=True, speed_kmh=6.0)
+    r = rig(gps=True, speed_kmh=6.0, overrides=AT_30_CM)
     r.wait_for_moving(6.0)
     assert r.owl.delay == pytest.approx(0.18, abs=0.01)
 
@@ -205,7 +208,7 @@ def test_live_timing_edit_survives_while_parked_on_a_fix(rig):
 
 def test_min_speed_is_configurable(rig):
     """A rig that really does creep at 1.2 km/h can lower the threshold."""
-    r = rig(gps=True, speed_kmh=1.2, overrides=[('Actuation', 'min_speed_kmh', '1.0')])
+    r = rig(gps=True, speed_kmh=1.2, overrides=[('Actuation', 'min_speed_kmh', '1.0'), *AT_30_CM])
     r.wait_for_moving(1.2)
     assert r.owl.delay == pytest.approx(0.9, abs=0.02)
 
@@ -215,11 +218,11 @@ def test_min_speed_is_configurable(rig):
 # --------------------------------------------------------------------------
 
 def test_default_nozzle_distance_is_reported_as_never_set(rig):
-    """30 cm is a default nobody entered. The dashboards warn on this flag."""
+    """0 cm until somebody measures it. The dashboards ask on this flag."""
     r = rig(gps=True, speed_kmh=0.0)
     stats = r.owl.get_system_stats()
     assert stats['offset_configured'] is False
-    assert stats['offset_cm'] == 30.0
+    assert stats['offset_cm'] == 0.0
     assert stats['actuation_length_cm'] == 10.0
 
 
@@ -236,10 +239,10 @@ def test_nozzle_distance_from_the_ini_times_the_relay(rig):
 def test_nozzle_distance_set_from_the_dashboard_times_the_relay_at_once(rig, mqtt_publisher):
     """The dashboard's command through the OWL's real handler: no restart,
     and the next spray waits the new distance of travel."""
-    r = rig(gps=True, speed_kmh=6.0)
+    r = rig(gps=True, speed_kmh=6.0, overrides=AT_30_CM)
     r.wait_for_moving(6.0)
     on, _ = r.show_card()
-    assert 0.14 <= on <= 0.18 + PROMPT_S                 # 30 cm default
+    assert 0.14 <= on <= 0.18 + PROMPT_S                 # 30 cm
 
     mqtt_publisher.set_owl_instance(r.owl)
     mqtt_publisher._handle_command({'action': 'set_config_section', 'section': 'Actuation',
@@ -254,14 +257,14 @@ def test_nozzle_distance_set_from_the_dashboard_times_the_relay_at_once(rig, mqt
     assert 0.50 <= on <= 0.54 + PROMPT_S
 
 
-@pytest.mark.parametrize('sent, applied', [('-5', 0.0), ('5000', 200.0), ('abc', 30.0), ('nan', 30.0)])
+@pytest.mark.parametrize('sent, applied', [('-5', 0.0), ('5000', 200.0), ('abc', None), ('nan', None)])
 def test_nozzle_distance_out_of_range_is_clamped_or_refused(rig, mqtt_publisher, sent, applied):
     r = rig(gps=True, speed_kmh=0.0)
     mqtt_publisher.set_owl_instance(r.owl)
     mqtt_publisher._handle_command({'action': 'set_config_section', 'section': 'Actuation',
                                     'params': {'offset_cm': sent}})
-    assert r.owl._actuation_calc.offset_cm == applied
-    assert r.owl.offset_configured is (applied != 30.0)
+    assert r.owl._actuation_calc.offset_cm == (applied or 0.0)
+    assert r.owl.offset_configured is (applied is not None), 'a refused value is not a distance'
 
 
 def test_unit_with_its_own_gps_reports_travel_timing_possible(rig):
@@ -304,7 +307,7 @@ def _controller_keeps_sending(r, duration, delay, stop):
 def test_fix_lost_while_moving_hands_timing_to_a_live_controller(rig):
     """Own GPS at 6 km/h (0.18 s), controller sending 0.5 s. Antenna pulled:
     the controller's timing takes over, not the configured zero."""
-    r = rig(dash='networked', gps=True, speed_kmh=6.0)
+    r = rig(dash='networked', gps=True, speed_kmh=6.0, overrides=AT_30_CM)
     stop = threading.Event()
     _controller_keeps_sending(r, 0.2, 0.5, stop)
     try:
@@ -365,16 +368,19 @@ def test_pushed_gps_goes_stale_when_the_phone_stops_sending(rig):
                timeout=r.owl._GPS_STALE_THRESHOLD + 2.0)
 
 
-def test_sprays_landing_late_raise_the_slow_down_warning(rig):
-    """10 km/h, nozzle 30 cm back: 0.108 s of travel. Frames that arrive
-    0.2 s after exposure cannot make it; the farmer is told to slow down."""
+def test_outputs_level_with_the_camera_still_cover_the_weed(rig):
+    """10 km/h, 0.2 s of processing, no distance set. The front of the view is
+    80 cm ahead of the outputs, so a weed reaches them 0.29 s after it is first
+    seen and stays in view for about 0.5 s: the output is on by then, and still
+    on. No warning: the processing time costs nothing here."""
     r = rig(gps=True, speed_kmh=10.0, lag_s=0.2)
     r.wait_for_moving(10.0)
     for _ in range(3):
-        r.show_card(seconds=0.4)
-    r.wait_for(lambda: 'late' in r.owl.speed_warning, 'the late-spray warning')
-    assert 'Slow to' in r.owl.speed_warning
-    assert r.owl.get_system_stats()['speed_warning'] == r.owl.speed_warning
+        showing = r.show_card(seconds=0.5)
+        in_view = showing.gone - showing.seen
+        assert showing.on < 0.29 < in_view + showing.off
+    r.owl._update_spray_timing()
+    assert r.owl.speed_warning == ''
 
 
 def test_no_warning_when_sprays_are_on_time(rig):

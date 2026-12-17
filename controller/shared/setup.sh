@@ -841,7 +841,7 @@ update_owl_configs() {
     PRESERVED_SECTIONS=""
     if [[ -f "$CTRL_INI" ]]; then
         PRESERVED_SECTIONS=$(awk '
-            /^\[/ { keep = ($0 == "[Cloud]" || $0 == "[Security]" || $0 == "[Support]" || $0 == "[Agent]") }
+            /^\[/ { keep = ($0 == "[Cloud]" || $0 == "[Security]" || $0 == "[Support]" || $0 == "[Agent]" || $0 == "[Actuation]") }
             keep { print }
         ' "$CTRL_INI")
     fi
@@ -879,16 +879,22 @@ enable = False
 nmea_port = 8500
 boom_width = 12.0
 track_save_directory = tracks
+EOF
+
+    # The output distance and timing set on the dashboard or in the app are kept.
+    # offset_cm is left out: the OWL asks for it until somebody measures it.
+    if ! grep -q '^\[Actuation\]' <<< "$PRESERVED_SECTIONS"; then
+        cat >> "$CTRL_INI" <<'EOF'
 
 [Actuation]
-# Relay timing — used as fallback when no GPS speed data
+# Relay timing, used when there is no GPS speed
 actuation_duration = 0.15
 delay = 0.0
-# Speed-adaptive actuation geometry
+# Speed-adaptive actuation. offset_cm (camera to outputs) is not set yet
 actuation_length_cm = 10
-offset_cm = 30
 speed_avg_window = 2.0
 EOF
+    fi
 
     if [[ -n "$PRESERVED_SECTIONS" ]]; then
         printf '\n%s\n' "$PRESERVED_SECTIONS" >> "$CTRL_INI"

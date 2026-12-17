@@ -31,7 +31,7 @@ from utils.session_metadata import (clean_session_metadata, COLLECT_CAPTURE_DEFA
                                     ini_value, last_pick_values, load_last_pick, merge_session_file,
                                     presets_from_config, read_session_file,
                                     add_custom_crop, remove_custom_crop, CUSTOM_CROPS_KEY)
-from utils.actuation import GEOMETRY_LIMITS, clamp_geometry
+from utils.actuation import ActuationCalculator, GEOMETRY_LIMITS, clamp_geometry
 from utils.shared_types import parse_switch
 from utils.paths import home_dir
 from utils.input_manager import get_rpi_version
@@ -48,7 +48,7 @@ from utils.config_manager import (
     build_config_filename, parse_config_meta, strip_geometry_keys, GEOMETRY_FILE,
     stamp_config_meta, atomic_write_config, AUTOSAVE_CONFIG, seed_autosave,
     strip_legacy_min_area, config_unsaved_state, ConfigValidator, write_ini_section,
-    config_profile_path,
+    config_profile_path, strip_unit_settings, save_actuation, reset_actuation, ACTUATION_DEFAULTS,
 )
 from utils.lut_manager import LUTProfileManager, LUTProfileError, MIN_CLASS_PIXELS
 from utils.painter_sessions import (
@@ -2426,6 +2426,8 @@ class OWLDashboard:
                     config_dict[section] = {}
                     for key, value in config.items(section):
                         config_dict[section][key] = value
+                # This route needs no sign-in
+                config_dict = strip_unit_settings(config_dict, self._get_config_dir())
 
                 # Get list of available configs
                 available_configs = self._list_config_files()
@@ -2497,6 +2499,7 @@ class OWLDashboard:
                 new_config = strip_geometry_keys(data['config'])
                 # Legacy px min-area key never round-trips into new files
                 new_config = strip_legacy_min_area(new_config)
+                new_config = strip_unit_settings(new_config, self._get_config_dir())
                 new_config.pop('Meta', None)  # never round-trip [Meta]; re-stamped below
                 blocked = ConfigValidator.protected_pin_errors(
                     new_config, self._device_protected_pins())
@@ -2591,6 +2594,7 @@ class OWLDashboard:
                     os.remove(pointer_path)
                     self.logger.info("Removed active config pointer - reverting to default")
 
+                self._reset_actuation()
                 self._apply_config_to_owl()
 
                 return jsonify({
@@ -2616,6 +2620,7 @@ class OWLDashboard:
                 return denied
             try:
                 removed = self._factory_reset_settings()
+                self._reset_actuation()
                 self._apply_config_to_owl()
                 self.logger.warning(f"Factory reset of settings: {removed}")
                 return jsonify({'success': True, 'removed': removed,
@@ -3267,6 +3272,14 @@ class OWLDashboard:
                 self.logger.warning(f"Not saving [{section}] {key}={value}: not a number")
                 return False
         with self._config_write_lock:
+            if section in ('Actuation', 'System'):
+                try:
+                    save_actuation(os.path.dirname(self.controller_ini_path), section, {key: value})
+                except OSError as e:
+                    self.logger.error(f"Could not save [{section}] {key}: {e}")
+                    return False
+                if section == 'Actuation':
+                    return True
             return self._persist_config_change_locked(section, key, value)
 
     def _persist_config_change_locked(self, section, key, value):
@@ -3546,6 +3559,18 @@ class OWLDashboard:
         })
 
         return stats
+
+    def _reset_actuation(self):
+        """Output timing and distance back to a new OWL's, on disk and live.
+        CONTROLLER.ini holds them, so no profile brings them back."""
+        with self._config_write_lock:
+            reset_actuation(os.path.dirname(self.controller_ini_path))
+        if self.mqtt_client:
+            timing = {k: str(ACTUATION_DEFAULTS[k]) for k in ('actuation_duration', 'delay')}
+            self.mqtt_client._send_command('set_config_section', section='System', params=timing)
+            self.mqtt_client._send_command('set_config_section', section='Actuation', params={
+                'offset_cm': '', 'actuation_length_cm': str(ACTUATION_DEFAULTS['actuation_length_cm']),
+                'min_speed_kmh': str(ActuationCalculator.MIN_SPEED)})
 
     def _factory_reset_settings(self):
         """Delete user-created detection state; keep hardware and network

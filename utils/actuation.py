@@ -11,7 +11,7 @@ zero: on a poor fix it wanders around 0.5-1.5 km/h. Below min_speed_kmh the
 rig counts as stationary and the configured (fixed) timing applies.
 
 speed_warning() turns the same numbers into the farmer-facing message shown
-when forward speed is causing late or missed sprays.
+when the frames are too far apart at this speed.
 """
 
 import threading
@@ -24,6 +24,10 @@ from collections import deque
 # worse than one that reverts to a fixed duration.
 GPS_STALE_AFTER_S = 30
 
+
+# Outputs level with the middle of the camera's view, until someone measures
+# it. Too small a distance actuates early, too large misses the weed.
+DEFAULT_OFFSET_CM = 0.0
 
 # Ground geometry and the moving/parked threshold, with the range every
 # interface accepts (OWL config handler, networked controller API).
@@ -125,7 +129,7 @@ class ActuationCalculator:
     # strips, so the spray stretches to cover the gap, up to this many patches.
     MAX_STRETCH = 3.0
 
-    def __init__(self, actuation_length_cm=10.0, offset_cm=30.0,
+    def __init__(self, actuation_length_cm=10.0, offset_cm=DEFAULT_OFFSET_CM,
                  fallback_duration=0.15, fallback_delay=0.0, min_speed_kmh=None,
                  sustain_s=None):
         self.actuation_length_cm = actuation_length_cm
@@ -216,8 +220,7 @@ class ActuationCalculator:
         min_gap_cm = frame_gap_cm(speed_kmh, avg_loop_time_ms)
         coverage_ok = min_gap_cm <= self.MAX_STRETCH * self.actuation_length_cm
         message = '' if coverage_ok else speed_warning(
-            speed_kmh, self.actuation_length_cm, self.offset_cm, avg_loop_time_ms,
-            min_speed_kmh=self.min_speed_kmh)
+            speed_kmh, self.actuation_length_cm, avg_loop_time_ms, min_speed_kmh=self.min_speed_kmh)
 
         return {
             'coverage_ok': coverage_ok,
@@ -231,32 +234,21 @@ def frame_gap_cm(speed_kmh, loop_time_ms):
     return (speed_kmh / 3.6) * (max(loop_time_ms, 0.0) / 1000.0) * 100.0
 
 
-def speed_warning(speed_kmh, actuation_length_cm, offset_cm,
-                  loop_time_ms=0.0, lag_s=0.0, late_s=0.0, min_speed_kmh=None):
-    """Farmer-facing warning when forward speed causes missed or late sprays.
+def speed_warning(speed_kmh, actuation_length_cm, loop_time_ms=0.0, min_speed_kmh=None):
+    """Farmer-facing warning when the camera can't keep up with forward speed.
 
     speed_kmh: speed the timing uses. loop_time_ms: average detection loop.
-    lag_s: average frame-capture-to-relay time. late_s: average amount a spray
-    started after the weed reached the nozzle (lag beyond the travel delay).
-    Returns '' when speed is not a problem.
+    Returns '' when speed is not a problem. Processing time alone is not one:
+    an output stays on for as long as the weed is in view, and the front of
+    the view is well ahead of the outputs.
     """
     if min_speed_kmh is None:
         min_speed_kmh = ActuationCalculator.MIN_SPEED
     if not speed_kmh or speed_kmh < min_speed_kmh:
         return ''
-    speed_m_s = speed_kmh / 3.6
-
     cap_cm = ActuationCalculator.MAX_STRETCH * actuation_length_cm
     loop_s = max(loop_time_ms, 0.0) / 1000.0
     if loop_s > 0 and frame_gap_cm(speed_kmh, loop_time_ms) > cap_cm:
         limit = (cap_cm / 100.0) / loop_s * 3.6
         return f"Moving too fast for the camera. Slow to {limit:.0f} km/h"
-
-    late_cm = late_s * speed_m_s * 100.0
-    if late_cm > actuation_length_cm / 2.0:
-        if offset_cm > 0 and lag_s > 0:
-            limit = (offset_cm / 100.0) / lag_s * 3.6
-            return f"Outputs switching about {late_cm:.0f} cm late. Slow to {limit:.0f} km/h"
-        return (f"Outputs switching about {late_cm:.0f} cm late. "
-                f"Move the outputs further back or slow down")
     return ''

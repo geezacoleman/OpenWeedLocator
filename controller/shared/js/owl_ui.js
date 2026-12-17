@@ -526,7 +526,7 @@
 
     // Asks for the nozzle distance behind the camera when travel timing is
     // possible and nobody has entered it (the OWL would time sprays for the
-    // 30 cm default). nozzleDistanceSheet({value}) -> Promise<number|null>:
+    // 0 cm default). nozzleDistanceSheet({value}) -> Promise<number|null>:
     // the distance to save, or null for "Later".
     function nozzleDistanceSheet(opts) {
         const o = opts || {};

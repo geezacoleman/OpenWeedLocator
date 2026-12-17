@@ -60,6 +60,7 @@ class TestVersionFields:
 class TestFactoryReset:
     def test_removes_user_state_only(self, standalone_test_client):
         client, dashboard, tmp_dir = standalone_test_client
+        dashboard.controller_ini_path = str(tmp_dir / 'CONTROLLER.ini')
         keep = ['GENERAL_CONFIG.ini', 'GEOMETRY.ini', 'CONTROLLER.ini',
                 'GEOMETRY_TEMPLATE.ini', 'DESKTOP_TEST.ini']
         drop = ['config_autosave.ini', 'my_saved.ini', 'exhsv-setup_1.ini']
@@ -103,8 +104,11 @@ class TestFactoryReset:
         assert not (tmp_dir / 'active_config.txt').exists()
         assert (tmp_dir / 'notes.txt').exists()
         dashboard.lut_profile_manager.delete.assert_called_once_with('ryegrass')
-        dashboard.mqtt_client._send_command.assert_called_once_with(
-            'delete_sensitivity_preset', name='dusty')
+        sent = dashboard.mqtt_client._send_command.call_args_list
+        assert sent[0].args == ('delete_sensitivity_preset',) and sent[0].kwargs == {'name': 'dusty'}
+        # what those do to a running OWL: tests/owl/test_settings_survive_a_restart.py
+        assert [(c.args[0], c.kwargs['section']) for c in sent[1:]] == [
+            ('set_config_section', 'System'), ('set_config_section', 'Actuation')]
         apply.assert_called_once()
 
     def test_is_token_guarded(self, standalone_test_client):

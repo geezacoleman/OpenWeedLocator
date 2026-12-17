@@ -187,6 +187,7 @@ def ctrl(make_controller, tmp_path, clock):
         f'[GPS]\nsource = tcp\nnmea_port = {free_port()}\n'
         f'track_save_directory = {tmp_path / "tracks"}\n', owls=('owl-1', 'owl-2'))
     ctrl.owls_state['owl-2']['connected'] = False
+    ctrl.actuation_calculator.offset_cm = 30.0
     assert ctrl.gps_manager is not None
     yield ctrl
     ctrl.gps_manager.stop()

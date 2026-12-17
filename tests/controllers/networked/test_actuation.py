@@ -229,28 +229,13 @@ class TestStretchAndSpeedWarning:
 
     def test_warning_for_frames_too_far_apart(self):
         from utils.actuation import speed_warning
-        message = speed_warning(20.0, 10, 30, loop_time_ms=100.0)
+        message = speed_warning(20.0, 10, loop_time_ms=100.0)
         assert message == 'Moving too fast for the camera. Slow to 11 km/h'
-
-    def test_warning_for_late_sprays(self):
-        from utils.actuation import speed_warning
-        # 10 km/h, 150 ms lag, 30 cm offset: 42 ms late, about 12 cm
-        message = speed_warning(10.0, 10, 30, lag_s=0.15, late_s=0.042)
-        assert message == 'Outputs switching about 12 cm late. Slow to 7 km/h'
-
-    def test_late_sprays_with_no_offset_suggest_moving_nozzles(self):
-        from utils.actuation import speed_warning
-        message = speed_warning(10.0, 10, 0, lag_s=0.1, late_s=0.1)
-        assert 'Move the outputs further back' in message
 
     @pytest.mark.parametrize('speed', [None, 0.0, 0.3])
     def test_no_warning_without_speed(self, speed):
         from utils.actuation import speed_warning
-        assert speed_warning(speed, 10, 30, loop_time_ms=500.0, lag_s=1, late_s=1) == ''
-
-    def test_small_lateness_is_not_a_warning(self):
-        from utils.actuation import speed_warning
-        assert speed_warning(10.0, 10, 30, lag_s=0.12, late_s=0.01) == ''
+        assert speed_warning(speed, 10, loop_time_ms=500.0) == ''
 
 
 @pytest.mark.unit
@@ -400,7 +385,7 @@ class TestStationary:
     def test_no_speed_warning_or_coverage_alarm_while_parked(self):
         from utils.actuation import speed_warning
         calc = self._make()
-        assert speed_warning(0.9, 10, 30, loop_time_ms=500.0, lag_s=1, late_s=1) == ''
+        assert speed_warning(0.9, 10, loop_time_ms=500.0) == ''
         assert calc.check_coverage(0.9, 500.0) == {
             'coverage_ok': True, 'min_gap_cm': 0.0, 'message': ''}
 
@@ -452,6 +437,7 @@ class TestControllerBroadcast:
         clock = [5000.0]
         monkeypatch.setattr(actuation.time, 'monotonic', lambda: clock[0])
         ctrl = CentralController(config_file=str(tmp_path / 'missing.ini'))
+        ctrl.actuation_calculator.offset_cm = 30.0
         ctrl.mqtt_connected = True
         ctrl.mqtt_client = MagicMock()
         ctrl.owls_state = {'owl-1': {'connected': True, 'avg_loop_time_ms': 30.0},
@@ -567,7 +553,7 @@ class TestNozzleDistanceOnTheController:
         ctrl, _ = self._controller(tmp_path)
         data = self._client(ctrl, monkeypatch).get('/api/actuation').get_json()
         assert data['offset_configured'] is False
-        assert data['offset_cm'] == 30.0
+        assert data['offset_cm'] == 0.0
         assert self._broadcast(ctrl)['offset_configured'] is False
 
     def test_gps_enabled_tells_the_screen_whether_to_ask(self, tmp_path, monkeypatch):
@@ -636,6 +622,6 @@ class TestNozzleDistanceOnTheController:
         ctrl, ini = self._controller(tmp_path)
         resp = self._client(ctrl, monkeypatch).post('/api/actuation/config', json=body)
         assert resp.status_code == 400
-        assert ctrl.actuation_calculator.offset_cm == 30.0
+        assert ctrl.actuation_calculator.offset_cm == 0.0
         assert ctrl.offset_configured is False
         assert ini.read_text() == ''

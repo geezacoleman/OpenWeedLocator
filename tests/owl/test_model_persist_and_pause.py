@@ -29,8 +29,7 @@ def build(owl_factory, config_factory, input_dir, extra=()):
         ('DataCollection', 'sample_frequency', '1'),
         *DASH, *extra])
     instance = owl_factory(config, input_file_or_directory=str(input_dir))
-    # _handle_save_config writes into the repo's config/ folder: never from a test
-    instance.dash._handle_save_config = MagicMock()
+    instance.dash.remember = MagicMock()
     return instance
 
 
@@ -49,7 +48,7 @@ def test_model_switch_is_saved_once_it_loads(owl_factory, config_factory, input_
 
     assert instance._model_path == 'models/weeds-v3'
     assert instance.config.get('GreenOnGreen', 'model_path') == 'models/weeds-v3'
-    instance.dash._handle_save_config.assert_called()
+    instance.dash.remember.assert_called_once_with('GreenOnGreen', {'model_path': 'models/weeds-v3'})
 
 
 @pytest.mark.allow_errors
@@ -73,7 +72,7 @@ def test_failed_model_switch_keeps_the_old_model(owl_factory, config_factory, in
 
     assert instance._model_path == before
     assert instance.config.get('GreenOnGreen', 'model_path') == before
-    instance.dash._handle_save_config.assert_not_called()
+    instance.dash.remember.assert_not_called()
     assert 'will not load' in instance.dash.state['algorithm_error']
 
 

@@ -1418,7 +1418,7 @@ class TestCalibrateAwb:
 
     def _run(self, mqtt_publisher):
         with patch('utils.mqtt_manager.time.sleep'), \
-                patch.object(mqtt_publisher, '_handle_save_config') as save:
+                patch.object(mqtt_publisher, 'remember') as save:
             mqtt_publisher._calibrate_awb()
         return save
 
@@ -1440,9 +1440,9 @@ class TestCalibrateAwb:
         assert mock_owl.config.get('Camera', 'awb_mode') == 'manual'
         assert mock_owl.config.get('Camera', 'awb_red_gain') == '1.432'
         assert mock_owl.config.get('Camera', 'awb_blue_gain') == '3.2'
-        # Camera keys are not auto-saved by set_config_section: the lock
-        # must be written so it survives a restart.
-        save.assert_called_once()
+        # the lock must survive a restart
+        assert {k: v for c in save.call_args_list for k, v in c.args[1].items()} == {
+            'awb_mode': 'manual', 'awb_red_gain': 1.432, 'awb_blue_gain': 3.2}
         st = mqtt_publisher.state['awb_calibration']
         assert st['status'] == 'complete'
         assert st['red_gain'] == 1.432
@@ -1516,7 +1516,7 @@ class TestCalibrateAwb:
         assert st['colour_temperature'] is None
         assert mock_owl.config.get('Camera', 'awb_mode') == 'manual'
         assert float(mock_owl.config.get('Camera', 'awb_red_gain')) == st['red_gain']
-        save.assert_called_once()
+        assert {k for c in save.call_args_list for k in c.args[1]} == {'awb_mode', 'awb_red_gain', 'awb_blue_gain'}
 
     @pytest.mark.parametrize('response', [1 / 2.2, 1.0, 1.4, 2.0])
     @pytest.mark.parametrize('start', [(0.6, 6.5), (4.0, 0.9), (1.42, 3.09), (2.02, 3.94)])

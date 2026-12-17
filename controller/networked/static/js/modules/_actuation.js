@@ -11,11 +11,11 @@ const ACTUATION_POLL_MS = 1000;
 // Dashboard (configParams).
 let sprayLengthStep = null;
 // Nozzle distance behind the camera view (cm): the travel the delay is worked
-// out from. offsetConfigured is false while it is still the 30 cm default.
+// out from. offsetConfigured is false while nobody has set it.
 let nozzleOffsetStep = null;
 let actuationState = null;
 
-const OFFSET_UNSET_HTML = '<b>Output distance not set.</b> Timing assumes outputs 30 cm behind the camera. ' +
+const OFFSET_UNSET_HTML = '<b>Output distance not set.</b> Timing assumes outputs level with the camera. ' +
     'Measure yours and enter it below.';
 
 // The Dashboard notice (read by Shell.renderNotices) and the one on this panel

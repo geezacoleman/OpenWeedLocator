@@ -3,6 +3,27 @@
 What changed in each release, newest first. The OWL app shows the entry for a
 release before you install it.
 
+## 3.30.3
+
+The OWL now remembers its settings when it is switched off. There is also a
+security fix. Install it on every OWL before you use it.
+
+- Sensitivity, detection thresholds, AI classes and crop buffer come back as you left them. Before, a restart put them back.
+- Output distance, actuation length, actuation time and delay are kept too. Set them once more after this update.
+- Output distance is how far the outputs are behind the camera. It now starts at 0 cm, not 30, and the OWL asks for it until you set it.
+- If you built your own OWL and never set the distance, check it under Outputs. One already in your settings file stays.
+- Reset to default also clears the distance and the actuation times. Changing profile does not.
+- The warning that outputs switch late is gone. An output stays on for as long as the weed is in view.
+- Detection still starts switched off. Turn it on with the switch, the app or the dashboard.
+- A profile no longer shows as unsaved only because the OWL's own network or GPS settings were stored with it.
+
+### Security and privacy
+
+- Fixed: after some saved changes, such as calibrating white balance, the OWL showed its pairing key to anyone on the same network.
+- With that key someone on the network could restart, erase or change the passwords of the OWL.
+- The update removes the key from saved profiles. The pairing with your phone stays as it is.
+- If people you do not trust were on that network, use Erase everything (it removes recordings too) and set the OWL up again for a new key.
+
 ## 3.30.2
 
 OWLs built by Noktura now show the picture the right way up and with truer

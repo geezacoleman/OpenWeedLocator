@@ -91,7 +91,9 @@ try:
     from utils.algorithms import fft_blur
     from utils.greenonbrown import GreenOnBrown, draw_boxes
     from utils.frame_reader import FrameReader
-    from utils.config_manager import ConfigValidator, atomic_write_config, config_profile_path
+    from utils.config_manager import (
+        ConfigValidator, atomic_write_config, clean_profiles, config_profile_path,
+        forget_setup_distance, without_unit_settings)
     from utils.geometry import compute_geometry, assign_lanes
     from utils.log_manager import LogManager, MQTTLogHandler
     from utils import net_watchdog
@@ -100,7 +102,7 @@ try:
     from utils import ai_capability, model_catalog
     from utils.paths import home_dir
     from utils.gps_manager import GPSState, TrackRecorder, nrf91_command, nrf91_start_gps
-    from utils.actuation import SpeedAverager, ActuationCalculator, speed_warning
+    from utils.actuation import DEFAULT_OFFSET_CM, SpeedAverager, ActuationCalculator, speed_warning
     from version import SystemInfo, VERSION
 
 # DependencyError as well as ImportError: utils/image_sampler.py re-raises a
@@ -201,6 +203,12 @@ class Owl:
         # on a unit is this folder. An absolute path is used as given.
         from utils.paths import home_dir
         self._config_path = home_dir() / config_file
+        # Before 3.30.3 a saved profile could hold the device token
+        cleaned = clean_profiles(home_dir('config'))
+        if cleaned:
+            self.logger.info(f"Took the device settings out of {', '.join(cleaned)}")
+        if unit_policy.is_factory_unit() and forget_setup_distance(home_dir('config')):
+            self.logger.info("Output distance is not set: the 30 cm was setup's own")
         try:
             self.config = ConfigValidator.load_and_validate_config(self._config_path)
         except errors.OWLConfigError as e:
@@ -282,8 +290,11 @@ class Owl:
         from utils.sensitivity_manager import SensitivityManager
         self.sensitivity_manager = SensitivityManager(self.config, self._config_path)
         active_preset = self.sensitivity_manager.get_active_preset()
-        self.sensitivity_manager.apply_preset(active_preset, self)
-        self.logger.info(f"Sensitivity preset '{active_preset}' applied")
+        if self.sensitivity_manager.tuned():
+            self.logger.info(f"Thresholds as set by hand (sensitivity preset '{active_preset}' not applied)")
+        else:
+            self.sensitivity_manager.apply_preset(active_preset, self)
+            self.logger.info(f"Sensitivity preset '{active_preset}' applied")
 
         # time spent on each image when looping over a directory
         self.image_loop_time = self.config.getint('Visualisation', 'image_loop_time')
@@ -786,19 +797,18 @@ class Owl:
             window_seconds=self.config.getfloat('Actuation', 'speed_avg_window', fallback=2.0))
         self._actuation_calc = ActuationCalculator(
             actuation_length_cm=self.config.getfloat('Actuation', 'actuation_length_cm', fallback=10.0),
-            offset_cm=self.config.getfloat('Actuation', 'offset_cm', fallback=30.0),
+            offset_cm=self.config.getfloat('Actuation', 'offset_cm', fallback=DEFAULT_OFFSET_CM),
             fallback_duration=self.actuation_duration,
             fallback_delay=self.delay,
             min_speed_kmh=self.config.getfloat('Actuation', 'min_speed_kmh',
                                                fallback=ActuationCalculator.MIN_SPEED))
         # False until someone has entered the nozzle distance (INI, dashboard
-        # or controller): until then travel timing runs on the 30 cm default,
+        # or controller): until then travel timing runs on DEFAULT_OFFSET_CM,
         # and the dashboards say so.
         self.offset_configured = self.config.has_option('Actuation', 'offset_cm')
         # Per detection frame: capture-to-relay time, and how far that ran past
         # the camera-to-nozzle travel time (a spray that started late)
         self._latency_s = deque(maxlen=30)
-        self._late_s = deque(maxlen=30)
         self._last_timing_update = 0.0
         # System stats are gathered in update_state every few seconds, never in
         # the detection loop. Prime psutil so non-blocking reads are meaningful.
@@ -1412,7 +1422,6 @@ class Owl:
                     self._loop_times.clear()
                     self._avg_loop_time_ms = 0.0
                     self._latency_s.clear()
-                    self._late_s.clear()
                     if (self.tracking_enabled and weed_detector
                             and hasattr(weed_detector, 'reset_tracker')):
                         weed_detector.reset_tracker()
@@ -1587,6 +1596,7 @@ class Owl:
                         self.config.set('System', 'algorithm', algorithm)
                         self.logger.info(f"Live algorithm switch to: {algorithm}")
                         if self.dash:
+                            self.dash.remember('System', {'algorithm': algorithm})
                             self.dash.state['algorithm'] = algorithm
                             self.dash.state['algorithm_error'] = None
                     except Exception as e:
@@ -1629,9 +1639,7 @@ class Owl:
                                 if not self.config.has_section('GreenOnGreen'):
                                     self.config.add_section('GreenOnGreen')
                                 self.config.set('GreenOnGreen', 'model_path', new_model)
-                            # On the dashboard's I/O worker: never an SD-card
-                            # write in the detection loop
-                            self.dash._run_io(self.dash._handle_save_config)
+                            self.dash.remember('GreenOnGreen', {'model_path': new_model})
                     except Exception as e:
                         self.logger.error(f"Failed to switch model: {e}")
                         # Keep the model that works for later detector rebuilds
@@ -1822,7 +1830,6 @@ class Owl:
                     lag_s = actuation_time - capture_time
                     delay_used = max(0.0, self.delay - lag_s)
                     self._latency_s.append(lag_s)
-                    self._late_s.append(max(0.0, lag_s - self.delay))
 
                     # Zone-based actuation (segmentation models with gog/gog-hybrid)
                     if (algorithm.startswith('gog')
@@ -2224,7 +2231,8 @@ class Owl:
         self.config.set('GreenOnBrown', 'brightness_max', str(self.brightness_max))
 
         # Write the updated configuration to the new file with a timestamped filename
-        atomic_write_config(new_config_path, self.config.write)
+        atomic_write_config(new_config_path,
+                            without_unit_settings(self.config, self._config_path.parent).write)
 
         self.logger.info(f"[INFO] Configuration saved to {new_config_path}")
 
@@ -3363,12 +3371,9 @@ class Owl:
                     self.actuation_source = 'config'
                 self.speed_kmh = None
 
-        lag_s = sum(self._latency_s) / len(self._latency_s) if self._latency_s else 0.0
-        late_s = sum(self._late_s) / len(self._late_s) if self._late_s else 0.0
         self.speed_warning = speed_warning(
             self.speed_kmh if self.actuation_source != 'config' else None,
-            self._actuation_calc.actuation_length_cm,
-            self._actuation_calc.offset_cm, self._avg_loop_time_ms, lag_s, late_s,
+            self._actuation_calc.actuation_length_cm, self._avg_loop_time_ms,
             min_speed_kmh=(self._actuation_calc.min_speed_kmh
                            * ActuationCalculator.RELEASE_RATIO))
 

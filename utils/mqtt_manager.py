@@ -25,9 +25,10 @@ from utils.config_manager import (
     GREENONBROWN_PARAMS, GEOMETRY_KEYS as MOUNT_GEOMETRY_KEYS,
     GEOMETRY_SECTION_KEYS, GEOMETRY_FILE, atomic_write_config,
     AUTOSAVE_CONFIG, seed_autosave, parse_config_meta, config_unsaved_state,
-    ConfigValidator, config_profile_path,
+    ConfigValidator, config_profile_path, strip_geometry_keys, strip_unit_settings,
+    without_unit_settings, save_actuation, same_value,
 )
-from utils.actuation import GEOMETRY_LIMITS, clamp_geometry
+from utils.actuation import DEFAULT_OFFSET_CM, GEOMETRY_LIMITS, clamp_geometry
 from utils.shared_types import parse_switch
 from utils.paths import home_dir
 from utils.directory_manager import scan_sessions, collect_session_files, select_preview_images, is_session_id
@@ -671,7 +672,7 @@ class OWLMQTTPublisher:
             'speed_warning': '',
             # Nozzle distance behind the camera and spray length used for
             # travel timing; offset_configured is False while the distance
-            # is still the 30 cm default nobody entered.
+            # is still the default nobody entered.
             'offset_cm': None,
             'actuation_length_cm': None,
             'offset_configured': None,
@@ -780,6 +781,10 @@ class OWLMQTTPublisher:
         self._io_queue = queue.Queue()
         self._io_thread = None
         self._io_start_lock = threading.Lock()
+        # Changed settings waiting to be written (remember())
+        self._remember_lock = threading.Lock()
+        self._remember_timer = None
+        self._to_remember = {}
 
         # Config file path (set via set_owl_instance or directly)
         self.config_file = None
@@ -1064,6 +1069,10 @@ class OWLMQTTPublisher:
     def stop(self):
         """Stop the MQTT server"""
         self.running = False
+
+        # Settings changed in the last second
+        if self._to_remember:
+            self.io_flush(timeout=2.0)
 
         # Mark OWL as stopped
         with self.state_lock:
@@ -1391,6 +1400,7 @@ class OWLMQTTPublisher:
                     self.state['crop_buffer_px'] = value
                     if self.owl_instance:
                         self.owl_instance.crop_buffer_px = value
+                        self._keep('GreenOnGreen', 'crop_buffer_px', value)
                     self.logger.info(f"Crop buffer set to: {value}px")
                 except (ValueError, TypeError) as e:
                     self.logger.error(f"Invalid crop_buffer value: {e}")
@@ -1405,6 +1415,7 @@ class OWLMQTTPublisher:
                     class_list = []
                 if self.owl_instance:
                     self.owl_instance._pending_detect_classes = class_list
+                    self._keep('GreenOnGreen', 'detect_classes', ', '.join(class_list))
                 self.state['detect_classes'] = class_list
                 self.logger.info(f"detect_classes queued: {class_list}")
                 self._publish_state()
@@ -1512,6 +1523,7 @@ class OWLMQTTPublisher:
                         if hasattr(self.owl_instance, 'config'):
                             self.owl_instance.config.set(
                                 'GreenOnBrown', 'lut_profile', name)
+                            self.remember('GreenOnBrown', {'lut_profile': name})
                     self.logger.info(f"LUT profile queued: {name}")
 
             elif action == 'set_lut_sensitivity':
@@ -1527,6 +1539,7 @@ class OWLMQTTPublisher:
                         if hasattr(self.owl_instance, 'config'):
                             self.owl_instance.config.set(
                                 'GreenOnBrown', 'lut_sensitivity', str(value))
+                            self.remember('GreenOnBrown', {'lut_sensitivity': value})
                     self.logger.info(f"LUT sensitivity queued: {value}")
 
             elif action == 'download_lut_profile':
@@ -1604,6 +1617,7 @@ class OWLMQTTPublisher:
                 self.state['tracking_enabled'] = value
                 if self.owl_instance:
                     self.owl_instance.tracking_enabled = value
+                    self._keep('Tracking', 'tracking_enabled', value)
                     # Create or clear smoother/stabilizer
                     if value and not getattr(self.owl_instance, '_class_smoother', None):
                         from utils.tracker import ClassSmoother, CropMaskStabilizer
@@ -1747,6 +1761,7 @@ class OWLMQTTPublisher:
             config_dict = {}
             for section in config.sections():
                 config_dict[section] = dict(config[section])
+            config_dict = strip_unit_settings(config_dict, home_dir('config'))
 
             basename = os.path.basename(config_path)
             unsaved, source = config_unsaved_state(config_path)
@@ -1789,7 +1804,6 @@ class OWLMQTTPublisher:
         params = self._clamped_actuation(params or {})
 
         try:
-            gob_changed = False
             geometry_changed = False
             restart_keys = set()
             camera_live_params = {}
@@ -1801,7 +1815,6 @@ class OWLMQTTPublisher:
                 # regardless of section name (defense-in-depth)
                 if key in GREENONBROWN_PARAMS:
                     self._update_greenonbrown_param(key, value)
-                    gob_changed = True
                 elif section == 'GreenOnGreen' and key == 'confidence':
                     self._update_greenongreen_param(key, value)
                 elif section == 'System' and key == 'algorithm':
@@ -1836,6 +1849,9 @@ class OWLMQTTPublisher:
                         continue
                     setattr(self.owl_instance, key, typed)
                     camera_live_params[key] = typed
+                elif section == 'Actuation' and key == 'offset_cm' and str(value).strip() == '':
+                    self._forget_distance()
+                    continue
                 elif section == 'Actuation' and key in GEOMETRY_LIMITS:
                     # Nozzle distance, spray length, minimum speed: applied
                     # to the running calculator (they are not Owl attributes,
@@ -1885,6 +1901,8 @@ class OWLMQTTPublisher:
                             if not self.owl_instance.config.has_section(section):
                                 self.owl_instance.config.add_section(section)
                             self.owl_instance.config.set(section, key, str(persist_value))
+                    if key != 'algorithm':      # remembered once the detector has loaded
+                        self.remember(section, {key: persist_value})
 
             self.logger.info(f"Applied {len(params)} params to [{section}]")
 
@@ -1965,10 +1983,6 @@ class OWLMQTTPublisher:
             # Ensure dashboard sees the changes immediately
             self._sync_parameters_to_state()
             self._publish_state()
-
-            # Auto-persist GreenOnBrown threshold changes (copy-on-write safe)
-            if gob_changed:
-                self._run_io(self._handle_save_config)
 
         except Exception as e:
             self.logger.error(f"Error setting config section [{section}]: {e}")
@@ -2127,14 +2141,15 @@ class OWLMQTTPublisher:
             self.logger.error(f"Error saving config: {e}")
 
     def _write_config_without_geometry(self, config, fileobj):
-        """Write a config to fileobj with mount-geometry keys removed, so named
-        detection configs never carry geometry (it lives in GEOMETRY.ini).
+        """Write a config to fileobj without mount geometry (it lives in
+        GEOMETRY.ini) or CONTROLLER.ini's settings, the device token among them.
 
         Also drops the legacy min_detection_area px key from any section whose
         canonical percent key carries a real value — files migrate to
         percent-only on save (applies to [GreenOnBrown] and [Sensitivity_*])."""
         tmp = configparser.ConfigParser()
         tmp.optionxform = str
+        config = without_unit_settings(config, home_dir('config'))
         for section in config.sections():
             tmp.add_section(section)
             geom = GEOMETRY_SECTION_KEYS.get(section, set())
@@ -2150,6 +2165,96 @@ class OWLMQTTPublisher:
                     continue
                 tmp.set(section, opt, config.get(section, opt, raw=True))
         tmp.write(fileobj)
+
+    # A changed setting is on disk within this long
+    REMEMBER_AFTER_S = 1.0
+    # Sections whose live changes are kept. Wiring, network and broker
+    # settings are saved only on purpose: a wrong one keeps the OWL from starting.
+    REMEMBERED_SECTIONS = frozenset({'System', 'Camera', 'GreenOnBrown', 'GreenOnGreen', 'Tracking',
+                                     'DataCollection', 'Visualisation', 'Sensitivity', 'Actuation'})
+
+    def remember(self, section, values):
+        """Keep changed settings for the next start, whoever changed them.
+
+        Written together on the I/O worker up to REMEMBER_AFTER_S later, so a
+        dragged slider is one write a second. Only the keys given are written:
+        the dashboard saves settings to the same file.
+        """
+        if section not in self.REMEMBERED_SECTIONS:
+            return
+        with self._remember_lock:
+            self._to_remember.setdefault(section, {}).update({k: str(v) for k, v in values.items()})
+            if self._remember_timer is None:
+                self._remember_timer = threading.Timer(
+                    self.REMEMBER_AFTER_S, self._run_io, args=(self._write_remembered,))
+                self._remember_timer.daemon = True
+                self._remember_timer.start()
+
+    def _write_remembered(self):
+        """I/O worker: write what remember() collected and the file does not
+        have yet. A value the next start would refuse is left out."""
+        with self._remember_lock:
+            changes, self._to_remember = self._to_remember, {}
+            if self._remember_timer is not None:
+                self._remember_timer.cancel()
+                self._remember_timer = None
+        config_dir = str(home_dir('config'))
+        for section in ('Actuation', 'System'):
+            save_actuation(config_dir, section, changes.get(section, {}))
+        changes.pop('Actuation', None)
+        changes = strip_geometry_keys(strip_unit_settings(changes, config_dir))
+
+        try:
+            with open(os.path.join(config_dir, 'active_config.txt')) as f:
+                active = config_profile_path(config_dir, f.read().strip())
+        except OSError:
+            active = None
+        if active is None:
+            active = self._resolve_config_path()
+            if active and os.path.basename(str(active)) == AUTOSAVE_CONFIG:
+                # Reset to default since this OWL started
+                active = os.path.join(config_dir, 'GENERAL_CONFIG.ini')
+        if not changes:
+            return
+        if not active or not os.path.isfile(active):
+            self.logger.warning("Settings not saved: no config file")
+            return
+
+        with self.config_lock:
+            saved = configparser.ConfigParser(interpolation=None)
+            saved.read(active)
+            new = {}
+            for section, values in changes.items():
+                for key, value in values.items():
+                    old = saved.get(section, key, fallback=None)
+                    if same_value(old, value) or (key == 'tuned' and old is None and value == 'False'):
+                        continue
+                    ok, why = ConfigValidator.validate_value(key, value, set())
+                    if ok:
+                        new.setdefault(section, {})[key] = value
+                    else:
+                        self.logger.warning(f"Not saving [{section}] {key}={value}: {why}")
+        if not new:
+            return
+        if os.path.basename(active) != AUTOSAVE_CONFIG:
+            # Profiles stay as they were saved: changes go to the working copy
+            seed_autosave(config_dir, active)
+            self._handle_set_active_config(f'config/{AUTOSAVE_CONFIG}', seed=False)
+        path = os.path.join(config_dir, AUTOSAVE_CONFIG)
+        with self.config_lock:
+            working = configparser.ConfigParser(interpolation=None)
+            working.optionxform = str
+            working.read(path)
+            for section, values in new.items():
+                if not working.has_section(section):
+                    working.add_section(section)
+                for key, value in values.items():
+                    working.set(section, key, value)
+                if 'min_detection_area_percent' in values:
+                    working.remove_option(section, 'min_detection_area')
+            atomic_write_config(path, working.write)
+        self.logger.info("Settings saved: " + ', '.join(
+            f'[{section}] {key}' for section, values in new.items() for key in values))
 
     def _handle_save_geometry(self, params):
         """Apply geometry params live and persist ONLY them to GEOMETRY.ini.
@@ -2624,9 +2729,6 @@ class OWLMQTTPublisher:
                 'awb_red_gain': red_gain,
                 'awb_blue_gain': blue_gain,
             })
-            # Camera keys are not written to disk by set_config_section
-            # (only GoB thresholds auto-save); the lock must survive a restart.
-            self._handle_save_config()
             self.logger.info(
                 "White balance calibrated and locked",
                 extra=dict(awb_red_gain=red_gain, awb_blue_gain=blue_gain,
@@ -3026,6 +3128,32 @@ class OWLMQTTPublisher:
                 self.logger.error(f"Could not turn spraying off before {action}: {e}")
         self._run_io(handler)
 
+    def _forget_distance(self):
+        """Settings reset: the output distance is not set again. The dashboard
+        has taken it out of CONTROLLER.ini."""
+        with self._remember_lock:
+            self._to_remember.get('Actuation', {}).pop('offset_cm', None)
+        calc = getattr(self.owl_instance, '_actuation_calc', None)
+        if calc is not None:
+            calc.offset_cm = DEFAULT_OFFSET_CM
+        self.owl_instance.offset_configured = False
+        config = getattr(self.owl_instance, 'config', None)
+        if config is not None and config.has_section('Actuation'):
+            with self.config_lock:
+                config.remove_option('Actuation', 'offset_cm')
+
+    def _keep(self, section, key, value):
+        """Put a live value in the running config and remember it."""
+        config = getattr(self.owl_instance, 'config', None)
+        if config is None:
+            return
+        value = str(value).replace('%', '%%')       # configparser's own escape
+        with self.config_lock:
+            if not config.has_section(section):
+                config.add_section(section)
+            config.set(section, key, value)
+        self.remember(section, {key: value})
+
     def _run_io(self, fn, *args, **kwargs):
         """Run fn on the I/O worker thread, in order.
 
@@ -3050,8 +3178,10 @@ class OWLMQTTPublisher:
                 self._io_queue.task_done()
 
     def io_flush(self, timeout=5.0):
-        """Wait until queued I/O jobs have run (tests, orderly shutdown).
-        True when the queue drained in time."""
+        """Write changed settings now and wait until queued I/O jobs have run
+        (tests, orderly shutdown). True when the queue drained in time."""
+        if self._to_remember:
+            self._run_io(self._write_remembered)
         deadline = time.monotonic() + timeout
         while self._io_queue.unfinished_tasks:
             if time.monotonic() > deadline:
@@ -3615,6 +3745,7 @@ class OWLMQTTPublisher:
             success = self.sensitivity_manager.apply_preset(preset, self.owl_instance)
             if success:
                 self._sync_parameters_to_state()
+                self.remember('Sensitivity', {'active': preset.lower(), 'tuned': 'False'})
             else:
                 self.logger.error(f"Failed to apply preset: {preset}")
         else:
@@ -3650,6 +3781,7 @@ class OWLMQTTPublisher:
                 if hasattr(self.owl_instance, 'config'):
                     self.owl_instance.config.set('GreenOnBrown', 'lut_sensitivity',
                                                  str(param_value))
+                self.remember('GreenOnBrown', {'lut_sensitivity': param_value})
                 with self.state_lock:
                     self.state['lut_sensitivity'] = param_value
                 self.logger.info(f"Updated lut_sensitivity = {param_value} (re-bake queued)")
@@ -3689,6 +3821,8 @@ class OWLMQTTPublisher:
             # Also update the config object so changes can be persisted if needed
             if hasattr(self.owl_instance, 'config'):
                 self.owl_instance.config.set('GreenOnBrown', param_name, str(param_value))
+            if param_name != 'min_detection_area':      # kept as a percentage, below
+                self._remember_threshold(param_name, param_value)
 
             # Update state to reflect the change
             with self.state_lock:
@@ -3701,6 +3835,17 @@ class OWLMQTTPublisher:
 
         except Exception as e:
             self.logger.error(f"Error updating {param_name}: {e}")
+
+    def _remember_threshold(self, key, value):
+        """A threshold set by hand: the next start keeps it instead of putting
+        the sensitivity preset over it."""
+        config = getattr(self.owl_instance, 'config', None)
+        if config is not None and key != 'invert_hue':
+            if not config.has_section('Sensitivity'):
+                config.add_section('Sensitivity')
+            config.set('Sensitivity', 'tuned', 'True')
+            self.remember('Sensitivity', {'tuned': 'True'})
+        self.remember('GreenOnBrown', {key: value})
 
     def _convert_px_min_area_to_percent(self, px_value):
         """Derive min_detection_area_percent from a legacy px value.
@@ -3722,6 +3867,7 @@ class OWLMQTTPublisher:
         if hasattr(owl, 'config'):
             owl.config.set('GreenOnBrown', 'min_detection_area_percent',
                            f'{percent:.4f}')
+        self._remember_threshold('min_detection_area_percent', f'{percent:.4f}')
         with self.state_lock:
             self.state['min_detection_area_percent'] = percent
         self.logger.info(
@@ -3747,6 +3893,7 @@ class OWLMQTTPublisher:
                     if hasattr(self.owl_instance, 'config'):
                         self.owl_instance.config.set('GreenOnGreen', 'confidence', str(param_value))
 
+                self.remember('GreenOnGreen', {'confidence': param_value})
                 with self.state_lock:
                     self.state['confidence'] = param_value
             except Exception as e:

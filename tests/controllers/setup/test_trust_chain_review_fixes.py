@@ -153,19 +153,26 @@ class TestSetupShPreservesCloudAndToken:
         ini = tmp_path / 'CONTROLLER.ini'
         if existing is not None:
             ini.write_text(existing, newline='\n')
-        keep = self.extract('    PRESERVED_SECTIONS=""\n', '    cat > "$CTRL_INI" <<EOF')
-        after = self.extract('speed_avg_window = 2.0\nEOF\n', '    # The owl/owl-dash services run as')
+        writes_the_file = self.extract('    PRESERVED_SECTIONS=""\n', '    # The owl/owl-dash services run as')
         script = tmp_path / 'update.sh'
         script.write_text(
-            f'CTRL_INI={posix(ini)}\nOWL_MODE={mode}\nGREEN=""; NC=""\nPRESERVED_SECTIONS=""\n'
-            + keep
-            + 'printf "[MQTT]\\nenable = True\\n\\n[GPS]\\nsource = none\\nspeed_avg_window = 2.0\\n" > "$CTRL_INI"\n'
-            + after, newline='\n')
+            f'CTRL_INI={posix(ini)}\nOWL_MODE={mode}\nNET_MODE={mode}\nGREEN=""; NC=""\n'
+            'kept_broker_password_line() { :; }\nupdate() {\n    PRESERVED_SECTIONS=""\n'
+            + writes_the_file + '}\nupdate\n', newline='\n', encoding='utf-8')
         result = subprocess.run([BASH, posix(script)], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         config = configparser.ConfigParser()
-        config.read(ini)
+        config.read(ini, encoding='utf-8')
         return config
+
+    def test_a_new_owl_has_timing_but_no_distance(self, tmp_path):
+        timing = dict(self.run_update(tmp_path, None)['Actuation'])
+        assert timing == {'actuation_duration': '0.15', 'delay': '0.0', 'actuation_length_cm': '10',
+                          'speed_avg_window': '2.0'}, 'the OWL asks for offset_cm until somebody measures it'
+
+    def test_rerun_keeps_the_distance_and_timing_somebody_set(self, tmp_path):
+        config = self.run_update(tmp_path, '[Actuation]\nactuation_duration = 0.3\noffset_cm = 8\n')
+        assert dict(config['Actuation']) == {'actuation_duration': '0.3', 'offset_cm': '8'}
 
     def test_rerun_keeps_cloud_and_security_sections(self, tmp_path):
         config = self.run_update(tmp_path, '[MQTT]\nenable = False\n\n[Cloud]\nenable = True\n'

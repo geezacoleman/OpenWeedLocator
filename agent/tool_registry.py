@@ -122,7 +122,7 @@ def widget_spec_refusal(spec):
     return None
 
 
-from utils.config_manager import GREENONBROWN_PARAMS
+from utils.config_manager import GREENONBROWN_PARAMS, strip_unit_settings
 from utils.shared_types import parse_switch
 
 # ---------------------------------------------------------------------------
@@ -414,10 +414,13 @@ def get_config(section=None, key=None, **context):
     mqtt_client = context.get('mqtt_client')
     owl_cfg = getattr(mqtt_client, 'owl_config', None) if mqtt_client else None
 
+    # The token and logins are not for the model
+    local = strip_unit_settings({sec: dict(config.items(sec)) for sec in config.sections()})
+
     def _get_section(sec_name):
         """Try local config first, then OWL device config, then OWL MQTT state."""
-        if config.has_section(sec_name):
-            return dict(config.items(sec_name))
+        if sec_name in local:
+            return dict(local[sec_name])
         if owl_cfg and sec_name in owl_cfg:
             return dict(owl_cfg[sec_name]) if isinstance(owl_cfg[sec_name], dict) else None
         # Construct GreenOnBrown from OWL published state (threshold values)
@@ -446,9 +449,7 @@ def get_config(section=None, key=None, **context):
         return {'section': section, 'values': values}
 
     # Return all sections (local + OWL device)
-    result = {}
-    for sec in config.sections():
-        result[sec] = dict(config.items(sec))
+    result = {sec: dict(values) for sec, values in local.items()}
     if owl_cfg:
         for sec, vals in owl_cfg.items():
             if sec not in result and isinstance(vals, dict):

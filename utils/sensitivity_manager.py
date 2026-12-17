@@ -89,6 +89,11 @@ class SensitivityManager:
             return self.config.get('Sensitivity', 'active', fallback='medium').lower()
         return 'medium'
 
+    def tuned(self):
+        """Whether thresholds were changed by hand since the preset was chosen.
+        The next start then keeps them instead of applying the preset."""
+        return self.config.get('Sensitivity', 'tuned', fallback='').strip().lower() == 'true'
+
     def list_presets(self):
         """Return list of dicts: [{name, values, is_builtin}, ...]."""
         result = []
@@ -161,6 +166,7 @@ class SensitivityManager:
         if not self.config.has_section('Sensitivity'):
             self.config.add_section('Sensitivity')
         self.config.set('Sensitivity', 'active', name)
+        self.config.remove_option('Sensitivity', 'tuned')
 
         logger.info(f"Applied sensitivity preset: {name}")
         return True
@@ -257,7 +263,7 @@ class SensitivityManager:
             target_path = self.config_path
             basename = os.path.basename(target_path)
 
-            from utils.config_manager import AUTOSAVE_CONFIG
+            from utils.config_manager import AUTOSAVE_CONFIG, without_unit_settings
             if basename != AUTOSAVE_CONFIG:
                 # Frozen-preset model: templates AND named presets stay
                 # untouched — live changes divert to the single autosave
@@ -290,7 +296,7 @@ class SensitivityManager:
                 suffix='.ini', prefix='.owl_cfg_', dir=dir_name or '.'
             )
             with os.fdopen(fd, 'w') as f:
-                self.config.write(f)
+                without_unit_settings(self.config, dir_name or '.').write(f)
             # Atomic rename (works on POSIX; on Windows replaces dest)
             os.replace(tmp_path, target_path)
             logger.info(f"Config persisted to {target_path}")
