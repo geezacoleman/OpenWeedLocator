@@ -76,8 +76,17 @@ def env(tmp_path, monkeypatch):
     nm = NetworkManager(runner=fake)
     nm.is_supported = lambda: True  # instance override: full radio path
 
+    # Real timers, but a test can clear `handoff` to look at the moment before
+    # the switch: on a busy machine 0.05 s is over before the response is read
+    handoff = threading.Event()
+    handoff.set()
+
+    def timer_factory(seconds, fn):
+        return threading.Timer(seconds, lambda: (handoff.wait(POLL_TIMEOUT), fn()))
+
     exits = []
     fb = FirstBootState(nm, flag_path=flag, state_file=tmp_path / 'state.json',
+                        timer_factory=timer_factory,
                         system_runner=system, exit_fn=lambda: exits.append(True),
                         controller_ini=controller_ini,
                         hostname_getter=lambda: system.hostname)
@@ -99,8 +108,9 @@ def env(tmp_path, monkeypatch):
     yield SimpleNamespace(
         base=base, http=http,
         fake=fake, system=system, fb=fb, nm=nm, flag=flag,
-        controller_ini=controller_ini, exits=exits)
+        controller_ini=controller_ini, exits=exits, handoff=handoff)
 
+    handoff.set()
     server.shutdown()
     thread.join(timeout=5)
 
@@ -211,6 +221,7 @@ class TestWifiJoinHandoff:
 
     def test_second_join_while_pending_is_409(self, env):
         env.fb.startup()
+        env.handoff.clear()
         first = env.http.post(f'{env.base}/wifi/join',
                               json={'ssid': 'FarmWiFi',
                                     'password': 'sunflower1'}, timeout=5)
@@ -309,6 +320,7 @@ class TestControllerJoin:
 class TestFinish:
     def test_standalone_finish_applies_password_and_tears_down(self, env):
         env.fb.startup()
+        env.handoff.clear()
         response = env.http.post(f'{env.base}/finish',
                                  json={'mode': 'standalone',
                                        'new_password': 'paddock99'}, timeout=5)
@@ -316,6 +328,7 @@ class TestFinish:
         # The re-key is deferred so this response could reach the phone
         # before the AP restarted — at this instant the old PSK still holds
         assert env.fake.profiles[HOTSPOT]['psk'] == UNIT_SETUP_PASSWORD
+        env.handoff.set()
         wait_until(lambda: env.fake.profiles[HOTSPOT]['psk'] == 'paddock99')
         wait_until(lambda: not env.flag.exists())
         wait_until(lambda: env.exits)
