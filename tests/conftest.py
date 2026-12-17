@@ -84,6 +84,28 @@ def _no_real_writes():
         pytest.fail('test tried to change real files (refused):\n  ' + '\n  '.join(refused))
 
 
+@pytest.fixture(autouse=True)
+def _no_late_saves(monkeypatch):
+    """A changed setting is saved about a second later, by then in the next
+    test's OWL home. Whatever a test leaves unsaved is dropped with it."""
+    from utils.mqtt_manager import OWLMQTTPublisher
+    used, remember = [], OWLMQTTPublisher.remember
+
+    def _remember(self, section, values):
+        used.append(self)
+        remember(self, section, values)
+
+    monkeypatch.setattr(OWLMQTTPublisher, 'remember', _remember)
+    yield
+    for publisher in {id(p): p for p in used}.values():
+        with publisher._remember_lock:
+            if publisher._remember_timer is not None:
+                publisher._remember_timer.cancel()
+                publisher._remember_timer = None
+            publisher._to_remember = {}
+        publisher.io_flush(timeout=2.0)
+
+
 UNIT_SETUP_PASSWORD = 'abcd-efgh-2345'
 
 

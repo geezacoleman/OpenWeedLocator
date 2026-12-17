@@ -2179,8 +2179,12 @@ class OWLMQTTPublisher:
         Written together on the I/O worker up to REMEMBER_AFTER_S later, so a
         dragged slider is one write a second. Only the keys given are written:
         the dashboard saves settings to the same file.
+
+        Not the number of outputs: it belongs with the wiring in [Relays],
+        which a profile sent to every OWL leaves out.
         """
-        if section not in self.REMEMBERED_SECTIONS:
+        values = {k: v for k, v in values.items() if k != 'relay_num'}
+        if section not in self.REMEMBERED_SECTIONS or not values:
             return
         with self._remember_lock:
             self._to_remember.setdefault(section, {}).update({k: str(v) for k, v in values.items()})

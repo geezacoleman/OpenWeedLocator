@@ -233,6 +233,18 @@ def test_a_reset_leaves_a_hand_written_file_otherwise_alone(owl_home):
     assert 'offset_cm' not in text and 'actuation_duration' not in text
 
 
+@pytest.mark.parametrize('outputs', ['8', '2'])
+def test_a_profile_from_another_owl_never_changes_the_number_of_outputs(unit, outputs):
+    """The networked controller sends a whole profile but not its wiring
+    ([Relays]): kept, 8 would stop a 4-output OWL from starting, and 2 would
+    leave half of its outputs off."""
+    unit.owl.dash._handle_set_config_section('System', {'relay_num': outputs, 'on_error': 'on'})
+    assert 'relay_num' in unit.owl.dash.state['restart_required']
+    owl = unit.restart()
+    assert owl.relay_num == 4
+    assert owl.config.get('System', 'on_error') == 'on'
+
+
 def test_the_distance_belongs_to_the_owl_not_to_a_profile(unit):
     unit.post('/api/config/section', section='Actuation', params={'offset_cm': 8})
     shutil.copy(unit.config / 'GENERAL_CONFIG.ini', unit.config / 'wheat.ini')
