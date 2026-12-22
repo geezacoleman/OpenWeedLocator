@@ -101,7 +101,7 @@ try:
     from utils import spray_mode, unit_policy
     from utils import ai_capability, model_catalog
     from utils.paths import home_dir
-    from utils.detection_log import RunTrack
+    from utils.detection_log import WEED, DetectionLog, Frame
     from utils.gps_manager import GPSState, TrackRecorder, nrf91_command, nrf91_start_gps
     from utils.actuation import DEFAULT_OFFSET_CM, SpeedAverager, ActuationCalculator, speed_warning
     from version import SystemInfo, VERSION
@@ -162,6 +162,7 @@ LOOP_STALL_S = 10.0     # no main-loop pass for this long (a slow CPU AI model
 CAMERA_STALL_S = 1.0    # no frame from a live camera for this long
 LINK_LOST_S = 5.0       # networked: no word from the controller for this long
 HOLD_LEASE_MAX_S = 1.5  # hold to spray: off this soon after the last renew
+MAP_ENDED_NOTICE_S = 60.0   # how long the screens say the switch ended Map only
 _UNSET = object()
 
 
@@ -401,6 +402,8 @@ class Owl:
         self._spray_effective = None
         self._spray_reason = None          # why the request is not followed right now
         self._spray_stopped = None         # why the request was last cleared (sticky)
+        self._spray_refusal = None         # the last request, if it was refused
+        self._map_ended_by_switch_at = None    # monotonic
         self._spray_since = time.time()
         self._spray_dirty = False          # changed while publishing was impossible
         self._spray_published = None
@@ -562,8 +565,10 @@ class Owl:
         # controller's tracks/): starts/stops with each recording session,
         # file lands inside the session dir so it ships in session ZIPs.
         self.track_recorder = TrackRecorder()
-        # Where the rig went while detecting, recording or not (for the map)
-        self.run_track = RunTrack(lambda: self.dash.device_id if self.dash else socket.gethostname())
+        # What was detected and where, recording or not (for the map)
+        self.detection_log = DetectionLog(lambda: self.dash.device_id if self.dash else socket.gethostname())
+        self.relay_controller.on_switch = self.detection_log.output
+        self._log_frame_failed = False
 
         if self.gps_source in ('serial', 'nrf91'):
             # nrf91 = the nRF9151 modem on the production CM5 carrier (UART3,
@@ -982,6 +987,45 @@ class Owl:
         left, right, top, bottom = geo['clamped_edges']
         self.logger.info(f'[INFO] Crop edges L{left} R{right} T{top} B{bottom} '
                          f'-> {self.cropped_width}x{self.cropped_height}px')
+
+    def _log_frame(self, algorithm, detector, capture_time, boxes, smoothed, frame_width):
+        """Hand this frame's detections to the detection log. boxes: the weeds
+        found by colour (hybrid and the colour modes); smoothed: {track id:
+        class} from the class smoother. A failure here is logged once and
+        never reaches the loop."""
+        try:
+            tracked, loose = [], []
+            if algorithm in AI_ALGORITHMS:
+                names = detector.class_names
+                hybrid = algorithm == 'gog-hybrid'
+                map_only = self._spray_effective == spray_mode.MAP
+
+                def wanted(cls):
+                    # Map only records what would have been acted on as well.
+                    # In hybrid that is the crop.
+                    return detector.maps(cls) or (map_only and not hybrid and detector.acts_on(cls))
+
+                if detector.last_track_ids:
+                    tracked = [(tid, names.get(smoothed.get(tid, cls), str(cls)),
+                                wanted(smoothed.get(tid, cls)), conf, box)
+                               for tid, cls, conf, box in zip(
+                                   detector.last_track_ids, detector.last_class_ids,
+                                   detector.last_confidences, detector.last_raw_boxes)]
+                elif hybrid or not self.tracking_enabled:
+                    for d in detector.detections():
+                        if d['track_id'] is not None:
+                            tracked.append((d['track_id'], names.get(d['cls'], str(d['cls'])),
+                                            wanted(d['cls']), d['conf'], d['box']))
+                        elif not self.tracking_enabled and wanted(d['cls']):
+                            loose.append((names.get(d['cls'], str(d['cls'])), d['conf'], d['box']))
+            if algorithm != 'gog':
+                loose += [(WEED, None, box) for box in boxes]
+            view = (self.crop_slice[1].start or 0, self.cropped_width, self.cropped_height, frame_width)
+            self.detection_log.frame(Frame(capture_time, view, tracked, loose, id(detector)))
+        except Exception as e:
+            if not self._log_frame_failed:
+                self._log_frame_failed = True
+                self.logger.error(f'Detections are not being logged for the map: {e}', exc_info=True)
 
     def _detection_settings(self, algorithm):
         """The settings that produced this frame's detections, for EXIF.
@@ -1731,6 +1775,8 @@ class Owl:
                         bool(self.dash) and frame_count % STREAM_FRAME_INTERVAL == 0)
 
                     persisted_boxes = []
+                    smoothed = {}
+                    inference_ran = True
                     ai_t0 = time.monotonic()
                     try:
                         if algorithm == 'gog':
@@ -1811,6 +1857,7 @@ class Owl:
                         if weed_detector is not None:
                             self._gog_detector = weed_detector
                         cnts, boxes, weed_centres, image_out = None, [], [], cropped_frame
+                        inference_ran = False
                     else:
                         if algorithm in AI_ALGORITHMS:
                             self._note_ai_timing(ai_t0, weed_detector)
@@ -1894,6 +1941,10 @@ class Owl:
                             self.dash.weed_detect_indicator()
                         if self.controller:
                             self.controller.weed_detect_indicator()
+
+                    if inference_ran:
+                        self._log_frame(algorithm, weed_detector, capture_time, boxes,
+                                        smoothed, frame.shape[1])
 
                     if return_image_out:
                         if algorithm not in ('gog', 'gog-hybrid'):
@@ -2167,8 +2218,8 @@ class Owl:
             # Flush the session GPS track
             if hasattr(self, 'track_recorder') and self.track_recorder.recording:
                 safe_stop(self.track_recorder, 'track recorder', fallback_to_terminate=False)
-            if hasattr(self, 'run_track'):
-                safe_stop(self.run_track, 'run track', fallback_to_terminate=False)
+            if hasattr(self, 'detection_log'):
+                safe_stop(self.detection_log, 'detection log', fallback_to_terminate=False)
 
             # Stop status indicator
             if hasattr(self, 'status_indicator') and self.status_indicator:
@@ -2793,15 +2844,24 @@ class Owl:
         """Store the operator's request unless an inhibit refuses it.
         (accepted, reason). Caller holds _spray_lock."""
         if mode != spray_mode.OFF:
-            _, reason = spray_mode.resolve(self._spray_inputs(request=mode))
+            inputs = self._spray_inputs(request=mode)
+            if mode == spray_mode.MAP:
+                inputs.switch = self._read_switch()    # as it is now, not at the last tick
+            _, reason = spray_mode.resolve(inputs)
             if spray_mode.is_inhibit(reason):
                 self.logger.warning(f"Spray request '{mode}' from {source} refused: "
                                     f"{spray_mode.reason_text(reason)}")
+                self._spray_refusal = {'request': mode, 'reason': reason,
+                                       'reason_text': spray_mode.reason_text(reason)}
                 return False, reason
+        self._spray_refusal = None
         if mode != self._spray_request:
             self.logger.info(f"Spray request: {mode} (from {source})")
             self._spray_source = source
             self._spray_requested_at = time.time()
+            self._map_ended_by_switch_at = (
+                time.monotonic() if source == 'switch' and self._spray_request == spray_mode.MAP
+                else None)
         self._spray_request = mode
         self._spray_stopped = None
         return True, None
@@ -2814,6 +2874,7 @@ class Owl:
         switch = self._read_switch()
         if switch != self._switch_seen:
             self._switch_seen = switch
+            self._spray_refusal = None
             if switch in ('on', 'spot', 'blanket'):
                 # Switching ON (or ON at boot) is a request; the dashboard can
                 # change it while the switch stays on
@@ -2831,11 +2892,13 @@ class Owl:
                 # Tests and hold-to-spray stop too; with the switch off they may run
                 self.relay_controller.stop_test(notify=False)
         if mode != self._spray_effective:
-            self.relay_controller.set_mode(mode)
+            if mode == spray_mode.MAP:
+                self.relay_controller.stop_test(notify=False)
+            self.relay_controller.set_mode(spray_mode.RELAY_MODE[mode])
             self._spray_effective = mode
             self._spray_since = time.time()
         self._spray_reason = reason
-        self._detection_enable = (mode == spray_mode.SPOT)
+        self._detection_enable = mode in spray_mode.DETECTING
         return (self._spray_request, self._spray_effective, self._spray_reason,
                 self._spray_stopped) != before
 
@@ -2845,6 +2908,7 @@ class Owl:
                   for code in sorted(self._faults, key=lambda c: (
                       spray_mode.FAULT_PRIORITY.index(c) if c in spray_mode.FAULT_PRIORITY
                       else len(spray_mode.FAULT_PRIORITY), c))]
+        ended_at = self._map_ended_by_switch_at
         return {
             'request': self._spray_request,
             'source': self._spray_source,
@@ -2853,6 +2917,9 @@ class Owl:
             'reason': reason,
             'reason_text': spray_mode.reason_text(reason),
             'since': self._spray_since,
+            'refusal': self._spray_refusal,
+            'map_ended_by_switch': (ended_at is not None
+                                    and time.monotonic() - ended_at < MAP_ENDED_NOTICE_S),
             'test': self.relay_controller.test_relays,
             'faults': faults,
         }
@@ -2887,10 +2954,11 @@ class Owl:
             dash.set_spray(snapshot)
 
     def request_spray(self, mode, source='dashboard'):
-        """The operator asks for off / spot / blanket (dashboard, app,
+        """The operator asks for off / spot / blanket / map (dashboard, app,
         controller, agent). Refused while an inhibit is active (first-boot,
-        switch off, an on_error = off fault, link loss with blanket); the
-        snapshot's 'refused' says why. Returns the spray snapshot."""
+        switch off, an on_error = off fault, link loss with blanket, map with
+        the switch on); the snapshot's 'refused' says why. Returns the spray
+        snapshot."""
         if mode not in spray_mode.MODES:
             raise ValueError(f"unknown spray mode: {mode!r}")
         with self._spray_lock:
@@ -2899,12 +2967,13 @@ class Owl:
             snapshot = self._spray_snapshot_locked()
         self._show_fault_led()
         self._publish_spray(snapshot)
-        snapshot = dict(snapshot, refused=refused)
-        return snapshot
+        return dict(snapshot, refused=refused)
 
     def _test_refusal_locked(self):
         if self._firstboot_active:
             return spray_mode.FIRSTBOOT
+        if self._spray_request == spray_mode.MAP:
+            return spray_mode.MAP_ONLY
         _, reason = spray_mode.resolve(self._spray_inputs(request=spray_mode.SPOT))
         if reason and reason.startswith('fault:off:'):
             return reason
@@ -2915,8 +2984,8 @@ class Owl:
         every second; off at most HOLD_LEASE_MAX_S after the last renew. No
         maximum on-time: held for a minute, it sprays for a minute (a cap
         dropped the nozzles every 10 s under a finger still holding). Works
-        with the switch off, not during first-boot or an on_error = off
-        fault. ms <= 0 releases. Returns {ok, reason}."""
+        with the switch off, not during first-boot, Map only or an on_error =
+        off fault. ms <= 0 releases. Returns {ok, reason}."""
         try:
             ms = float(ms)
         except (TypeError, ValueError):
@@ -3363,7 +3432,7 @@ class Owl:
                 heading=self.gps_data.get('heading'),
                 altitude=self.gps_data.get('altitude'))
 
-        self.run_track.update(self._detection_enable, self.gps_data)
+        self.detection_log.update(self._detection_enable, self.gps_data)
 
         # Spray timing once a second; system stats every 3 s. Stats used to
         # be gathered inside the detection loop, where psutil's sampling
@@ -3372,6 +3441,8 @@ class Owl:
         if now - self._last_timing_update >= 1.0:
             self._last_timing_update = now
             self._update_spray_timing()
+            if self.dash:
+                self.dash.set_mapping(self.detection_log.status())
         if self.dash and now - self._last_stats_at >= 3.0:
             self._last_stats_at = now
             try:

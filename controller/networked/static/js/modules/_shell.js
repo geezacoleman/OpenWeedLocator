@@ -60,6 +60,7 @@ const Shell = (function () {
         $('feedFrame').addEventListener('click', () => { const id = feedOwl(); if (id) grabFrame(id); });
         $('sessionsRefresh').addEventListener('click', () => { fetch('/api/collect/sessions/refresh', { method: 'POST' }).catch(() => {}); setTimeout(pollCollect, 1500); });
         $('camGeometry').addEventListener('click', () => { settings.open('colour', true); setTimeout(() => toggleGeometryEditor(), 100); });
+        $('mapOnlySwitch').addEventListener('click', toggleMapOnly);
         $('rebootController').addEventListener('click', rebootController);
         $('fleetUpdateBtn').addEventListener('click', fleetUpdateStart);
         initCamera();
@@ -155,6 +156,7 @@ const Shell = (function () {
                 if (o.fault) pill = '<span class="ou-pill warn">Fault</span>';
                 else if (o.detection_mode === 2) pill = '<span class="ou-pill ok"><span class="ou-dot"></span>All on</span>';
                 else if (o.detection_enable) pill = '<span class="ou-pill ok"><span class="ou-dot"></span>On</span>';
+                else if (U.isMapping(o)) pill = '<span class="ou-pill ok"><span class="ou-dot"></span>Map</span>';
                 else if (o.image_sample_enable) pill = '<span class="ou-pill rec"><span class="ou-dot"></span>Rec</span>';
                 else pill = '<span class="ou-pill off">Ready</span>';
                 const cap = o.capture || {};
@@ -303,6 +305,7 @@ const Shell = (function () {
         else if (!online.length) state = ['idle', 'No OWLs'];
         else if (online.some((id) => owlsData[id].fault)) state = ['bad', 'Fault'];
         else if (online.some((id) => owlsData[id].detection_enable)) state = ['', 'Detecting'];
+        else if (online.some((id) => U.isMapping(owlsData[id]))) state = ['', 'Mapping only'];
         else if (online.some((id) => owlsData[id].image_sample_enable)) state = ['rec', 'Recording'];
         $('stateDot').className = 'ou-dot ' + state[0];
         $('stateText').textContent = state[1];
@@ -313,6 +316,7 @@ const Shell = (function () {
         const spraying = globalDetectionEnabled && !globalNozzlesActive;
         U.setSwitch($('detectSwitch'), spraying, { go: spraying });
         $('sprayHint').innerHTML = globalNozzlesActive ? U.esc('Off while all outputs are on')
+            : !spraying && scoped.some(U.isMapping) ? U.esc('Map only is on')
             : U.joinSep([scopeLabel, spraying && one ? U.MODE_LABELS[mode] : (spraying ? null : 'Off')]);
 
         // Recording (fleet-wide run)
@@ -325,6 +329,7 @@ const Shell = (function () {
         $('liveHint').textContent = liveOwl ? 'Camera picture from ' + owlName(liveOwl) : 'No OWL connected';
 
         renderNotices(scoped);
+        renderMap(online);
         renderDetectNotice();
         renderOffline(scoped);
         renderTracking(one);
@@ -414,6 +419,11 @@ const Shell = (function () {
         continue: 'Detection continues.',
         no_targets: 'Detection switches no outputs until this is fixed.',
     };
+    // The Map tab acts on the whole rig
+    function renderMap(online) {
+        UI().renderMapCard({ card: $('mapOnlySwitch'), hint: $('mapOnlyHint'), notices: $('mapNotices'), stats: $('mapStats') },
+            online.sort().map((id) => Object.assign({ _id: id }, owlsData[id])), (o) => o.friendly_name || o._id);
+    }
     function renderNotices(scoped) {
         const U = UI();
         const out = [];
@@ -433,7 +443,7 @@ const Shell = (function () {
             out.push(U.notice('warn', '<b>' + U.esc(owlName(_scope)) + ' is offline.</b> ' + U.esc(U.relTime(s._seenAt ? Date.now() / 1000 - s._seenAt : null)) + '.'));
         }
         scoped.forEach((o) => {
-            if (o.fault) out.push(U.notice('bad', '<b>' + U.esc(who(o)) + 'Fault: ' + U.esc(o.fault.message) + '.</b> ' + U.esc(FAULT_ACTIONS[o.fault.action] || '')));
+            if (o.fault) out.push(U.notice('bad', '<b>' + U.esc(who(o)) + 'Fault: ' + U.esc(o.fault.message) + '.</b> ' + U.esc(U.isMapping(o) ? 'All outputs are off.' : FAULT_ACTIONS[o.fault.action] || '')));
             const stopped = U.sprayNotice(o);
             if (stopped) out.push(U.notice('warn', '<b>' + U.esc(who(o) + stopped) + '</b>'));
             if (o.controller_notice) out.push(U.notice('bad', '<b>' + U.esc(who(o) + o.controller_notice) + '.</b> Check its connection.'));
@@ -449,6 +459,7 @@ const Shell = (function () {
                 out.push(U.notice('info', '<b>' + U.esc(who(o)) + 'Cab switch fitted (' + U.esc(o.controller_type) + ').</b> Use the standalone dashboard on that OWL.'));
             }
         });
+        U.mapNotices(scoped, (o) => o.friendly_name || o._id).forEach((n) => out.push(n));
         if (scoped.some((o) => o.restart_required)) {
             out.push(U.notice('info', '<b>Restart needed.</b> New settings apply after the OWLs restart. <button type="button" class="lnk" data-act="restart">Restart OWLs ›</button>'));
         }
@@ -837,12 +848,14 @@ const Shell = (function () {
             owls: () => scopedOwls().sort((a, b) => a._id.localeCompare(b._id)).map((o) => ({
                 id: o._id, name: o.friendly_name || o._id,
                 relays: typeof o.relay_num === 'number' && o.relay_num > 0 ? o.relay_num : null,
-                busy: !!o.detection_enable || o.detection_mode === 2,
+                busy: !!o.detection_enable || o.detection_mode === 2 || UI().isMapping(o),
+                mapping: UI().isMapping(o),
             })),
             send: (id, relays, ms) => sendCommand(id, 'test_nozzles', { relays: relays, duration_ms: ms }),
             stopSpraying: (ids) => ids.forEach((id) => {
                 const o = owlsData[id] || {};
-                if (o.detection_mode === 2) sendCommand(id, 'toggle_all_nozzles', false);
+                if (UI().isMapping(o)) sendCommand(id, 'set_map_only', false);
+                else if (o.detection_mode === 2) sendCommand(id, 'toggle_all_nozzles', false);
                 else if (o.detection_enable) sendCommand(id, 'toggle_detection', false);
             }),
         });
@@ -923,6 +936,6 @@ const Shell = (function () {
         // Any connected OWL spot or blanket spraying (no pop-ups over a working rig)
         // True until the first OWL report has arrived: unknown counts as spraying.
         anySpraying: () => !owlsLoaded || Object.keys(owlsData).some((id) => owlsData[id] && owlsData[id].connected &&
-            (owlsData[id].detection_enable || owlsData[id].detection_mode === 2)),
+            (owlsData[id].detection_enable || owlsData[id].detection_mode === 2 || UI().isMapping(owlsData[id]))),
     };
 })();

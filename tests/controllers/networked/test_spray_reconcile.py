@@ -7,6 +7,7 @@
 - Reconciliation re-sends a lost command, adopts an OWL's own stop
   (first-boot, switch off, fault) instead of fighting it, follows a fresh
   flip of the OWL's own switch, and flags an OWL that never answers.
+- Map only goes to the OWLs that know it, and never switches another off.
 - Hold to spray is a lease; OWLs older than 3.27 get the old blanket on/off.
 """
 
@@ -180,6 +181,108 @@ class TestReconcile:
         ctrl.desired_state = {'all': {'spray': 'spot'}}
         ctrl._reconcile_spray()
         assert sent(ctrl) == []
+
+
+MAP_ON = {'action': 'set_map_only', 'value': True}
+MAP_OFF = {'action': 'set_map_only', 'value': False}
+OFF = {'action': 'set_detection_enable', 'value': False}
+
+
+@pytest.mark.unit
+class TestMapOnly:
+    def rig(self, c, **requests):
+        for oid, request in requests.items():
+            owl(c, oid.replace('_', '-'), mapping={'on': request != 'off'}, **spray_state(request))
+
+    def test_it_replaces_spraying_on_every_owl_and_is_not_undone(self, ctrl):
+        self.rig(ctrl, owl_1='spot', owl_2='blanket')
+        ctrl.send_command('owl-2', 'toggle_all_nozzles', True)
+        ctrl.mqtt_client.publish.reset_mock()
+        assert ctrl.send_command('all', 'set_map_only', True)['success']
+        assert sent(ctrl, 'owl-1') == sent(ctrl, 'owl-2') == [MAP_ON]
+        self.rig(ctrl, owl_1='map', owl_2='map')
+        ctrl.mqtt_client.publish.reset_mock()
+        age_sends(ctrl)
+        ctrl._reconcile_spray()
+        assert sent(ctrl) == []
+        ctrl._push_desired_state('owl-2')                  # restarted in the paddock
+        assert sent(ctrl, 'owl-2') == [MAP_ON]
+
+    def test_a_lost_command_is_re_sent(self, ctrl):
+        self.rig(ctrl, owl_1='spot')
+        ctrl.send_command('all', 'set_map_only', True)
+        age_sends(ctrl)
+        ctrl._reconcile_spray()
+        assert sent(ctrl) == [MAP_ON, MAP_ON]
+
+    def test_an_owl_too_old_for_it_is_switched_off(self, ctrl):
+        self.rig(ctrl, owl_1='spot')
+        owl(ctrl, 'owl-2', detection_enable=True, detection_mode=0)
+        assert ctrl.send_command('all', 'set_map_only', True)['success']
+        assert (sent(ctrl, 'owl-1'), sent(ctrl, 'owl-2')) == ([MAP_ON], [OFF])
+        ctrl.mqtt_client.publish.reset_mock()
+        ctrl._push_desired_state('owl-2')
+        assert sent(ctrl, 'owl-2') == [OFF]
+        owl(ctrl, 'owl-2', detection_enable=False, detection_mode=1)
+        self.rig(ctrl, owl_1='map')
+        ctrl.mqtt_client.publish.reset_mock()
+        age_sends(ctrl)
+        ctrl._reconcile_spray()
+        assert sent(ctrl) == [] and not ctrl.owls_state['owl-2'].get('controller_notice')
+
+    @pytest.mark.parametrize('states, error', [({}, 'No OWL connected.'),
+                                               ({'owl-1': {'detection_enable': True}},
+                                                'Update the OWLs to use Map only.')])
+    def test_with_no_owl_to_do_it_nothing_changes(self, ctrl, states, error):
+        for oid, state in states.items():
+            owl(ctrl, oid, **state)
+        result = ctrl.send_command('all', 'set_map_only', True)
+        assert (result['success'], result['refused'], result['error']) == (False, True, error)
+        assert sent(ctrl) == [] and ctrl.desired_state == {}
+
+    @pytest.mark.parametrize('value', [None, 'maybe'])
+    def test_a_value_that_is_not_on_or_off_is_refused(self, ctrl, value):
+        self.rig(ctrl, owl_1='spot')
+        assert ctrl.send_command('all', 'set_map_only', value)['refused']
+        assert sent(ctrl) == []
+
+    def test_switching_it_off_leaves_an_owl_that_is_spraying_alone(self, ctrl):
+        self.rig(ctrl, owl_1='map', owl_2='map')
+        ctrl.send_command('all', 'set_map_only', True)
+        ctrl.send_command('owl-2', 'toggle_detection', True)
+        self.rig(ctrl, owl_1='map', owl_2='spot')
+        ctrl.mqtt_client.publish.reset_mock()
+        ctrl.send_command('all', 'set_map_only', False)
+        assert (sent(ctrl, 'owl-1'), sent(ctrl, 'owl-2')) == ([MAP_OFF], [])
+        ctrl.mqtt_client.publish.reset_mock()
+        age_sends(ctrl)
+        ctrl._reconcile_spray()                    # owl-1 still says map
+        assert (sent(ctrl, 'owl-1'), sent(ctrl, 'owl-2')) == ([OFF], [])
+
+    def test_an_owl_that_refused_is_shown_as_it_is_not_asked_again(self, ctrl):
+        self.rig(ctrl, owl_1='map', owl_2='spot')
+        ctrl.send_command('all', 'set_map_only', True)
+        ctrl.owls_state['owl-2']['spray']['refusal'] = {'request': 'map', 'reason': 'switch_on'}
+        ctrl.mqtt_client.publish.reset_mock()
+        age_sends(ctrl)
+        ctrl._reconcile_spray()
+        assert sent(ctrl) == [] and ctrl.desired_state['owl-2']['spray'] == 'spot'
+
+    def test_the_spray_switch_on_one_owl_ends_it_there(self, ctrl):
+        self.rig(ctrl, owl_1='map', owl_2='map')
+        ctrl.send_command('all', 'set_map_only', True)
+        ctrl._reconcile_spray()
+        owl(ctrl, 'owl-2', mapping={'on': True}, **spray_state('spot', source='switch', token=2.0))
+        ctrl.mqtt_client.publish.reset_mock()
+        age_sends(ctrl)
+        ctrl._reconcile_spray()
+        assert sent(ctrl) == [] and ctrl.desired_state['owl-2']['spray'] == 'spot'
+
+    def test_the_gps_track_runs_during_it(self, ctrl):
+        ctrl.gps_manager = MagicMock(session_active=False)
+        self.rig(ctrl, owl_1='map')
+        ctrl._update_session_state()
+        ctrl.gps_manager.start_session.assert_called_once()
 
 
 @pytest.mark.unit

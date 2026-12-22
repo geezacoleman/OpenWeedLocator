@@ -37,6 +37,7 @@ class TestSprayCommandsWithNoOwl:
         ({'action': 'set_detection_enable', 'value': 'off'}, False, 1),
         ({'action': 'set_detection_mode', 'value': 2}, False, 2),
         ({'action': 'set_detection_mode', 'value': '0'}, True, 0),
+        ({'action': 'set_map_only', 'value': True}, False, 1),
     ])
     def test_state_follows_the_request(self, bare_publisher, command, enable, mode):
         bare_publisher.state.update(detection_enable=not enable, detection_mode=3)
@@ -50,6 +51,8 @@ class TestSprayCommandsWithNoOwl:
         {'action': 'set_detection_mode', 'value': 5},
         {'action': 'set_detection_mode', 'value': 'x'},
         {'action': 'set_detection_mode', 'value': None},
+        {'action': 'set_map_only', 'value': 'banana'},
+        {'action': 'set_map_only'},
     ])
     def test_an_unclear_request_changes_no_state_and_publishes_nothing(self, bare_publisher, command):
         bare_publisher.state.update(detection_enable=True, detection_mode=0)
@@ -58,6 +61,11 @@ class TestSprayCommandsWithNoOwl:
         assert bare_publisher.state['detection_enable'] is True
         assert bare_publisher.state['detection_mode'] == 0
         bare_publisher.client.publish.assert_not_called()
+
+    def test_map_only_off_leaves_spraying_alone(self, bare_publisher):
+        bare_publisher.state.update(detection_enable=True, detection_mode=0)
+        bare_publisher._handle_command({'action': 'set_map_only', 'value': False})
+        assert (bare_publisher.state['detection_enable'], bare_publisher.state['detection_mode']) == (True, 0)
 
     @pytest.mark.parametrize('command, said', [
         ({'action': 'test_nozzles', 'value': {'relays': [0]}}, 'Nozzle test refused'),

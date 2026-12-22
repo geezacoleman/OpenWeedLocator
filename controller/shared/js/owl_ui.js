@@ -722,6 +722,7 @@
         firstboot: 'Finish setup in the OWL app to use detection.',
         setup_finished: 'Setup finished. Detection is off.',
         link_lost: 'All outputs on stopped: lost contact with the controller.',
+        switch_on: 'Map only stopped: the spray switch is on.',
     };
     function sprayNotice(d) {
         const spray = d && d.spray;
@@ -732,6 +733,71 @@
             return 'Detection stopped: ' + String(spray.reason_text || 'fault').toLowerCase() + '.';
         }
         return '';
+    }
+
+    // ---------- Map only and the detection log ----------
+    // spray.request 'map': detection runs for the map, every output off.
+    // o.mapping (utils/detection_log.py status()) is missing on OWLs too old
+    // for it.
+    const isMapping = (o) => !!(o && o.spray && o.spray.request === 'map');
+    const canMap = (o) => !!(o && o.mapping && typeof o.mapping === 'object');
+
+    // What there is to say about Map only and the log, as notices. owls: the
+    // connected OWLs; name(o) names one. The same thing said by every OWL is
+    // one line. full: on the Map tab, everything about the log.
+    function mapNotices(owls, name, full) {
+        const said = [];
+        const say = (o, kind, bold, rest) => {
+            const same = said.find((n) => n.bold === bold && n.rest === rest);
+            if (same) same.from.push(o);
+            else said.push({ kind: kind, bold: bold, rest: rest, from: [o] });
+        };
+        owls.filter(isMapping).forEach((o) => say(o, 'info', 'Map only is on.', 'All outputs are off.'));
+        owls.forEach((o) => {
+            const spray = o.spray || {};
+            const log = o.mapping || {};
+            if (spray.map_ended_by_switch && (spray.request === 'spot' || spray.request === 'blanket')) {
+                say(o, 'warn', 'Map only has ended: the spray switch was turned on.',
+                    spray.request === 'spot' ? 'Outputs switch on for weeds.' : 'All outputs are on.');
+            }
+            if (spray.refusal && spray.refusal.request === 'map') {
+                say(o, 'warn', 'Map only did not start.', spray.refusal.reason_text + '.');
+            }
+            if (log.on && log.error) say(o, 'bad', log.error, '');
+            if (log.on && log.position === false && (full || isMapping(o))) {
+                say(o, 'warn', 'No GPS position.', log.no_position
+                    ? 'Weeds are being counted but not placed on the map.' : 'Nothing is placed on the map.');
+            }
+            if (full && log.on && log.capped) {
+                say(o, 'info', 'Very many weeds.', 'The common ones are now counted for each metre, not kept one by one.');
+            }
+            if (full && !canMap(o) && owls.some(isMapping)) {
+                say(o, 'warn', 'Update this OWL to use Map only.', 'Its detection is off.');
+            }
+        });
+        return said.map((n) => notice(n.kind, '<b>' +
+            esc(n.from.length < owls.length ? n.from.map(name).join(', ') + ': ' : '') + esc(n.bold) + '</b> ' + esc(n.rest)));
+    }
+
+    // The Map tab's card. owls: the connected OWLs
+    function renderMapCard(el, owls, name) {
+        const able = owls.filter(canMap);
+        const mapping = owls.filter(isMapping).length;
+        const on = mapping > 0;
+        setSwitch(el.card, on, { go: on });
+        el.card.disabled = !able.length;
+        el.hint.textContent = !owls.length ? 'No OWL connected'
+            : !able.length ? 'Update the OWL to use Map only'
+            : on && mapping < owls.length ? 'On for ' + mapping + ' of ' + owls.length + ' OWLs'
+            : on ? 'Mapping. All outputs are off' : 'Maps weeds, all outputs off';
+        const html = mapNotices(owls, name, true).slice(0, 4).join('');
+        if (el.notices.dataset.html !== html) { el.notices.dataset.html = html; el.notices.innerHTML = html; }
+        const logs = able.map((o) => o.mapping).filter((m) => m.on);
+        const sum = (key) => logs.length ? logs.reduce((n, m) => n + (m[key] || 0), 0).toLocaleString() : null;
+        statCells(el.stats, [
+            { label: 'On the map', value: sum('placed') },
+            { label: 'No position', value: sum('no_position') },
+        ]);
     }
 
     // ---------- press and hold to repeat (stepper − / +) ----------
@@ -995,12 +1061,16 @@
 
         function render() {
             const owls = o.owls();
-            const next = JSON.stringify(owls.map((w) => [w.id, w.name, w.relays, w.busy])) + (seq ? 'seq' : '');
+            const next = JSON.stringify(owls.map((w) => [w.id, w.name, w.relays, w.busy, w.mapping])) + (seq ? 'seq' : '');
             if (holding || next === key) { mark(); return; }
             key = next;
             const busy = owls.filter((w) => w.busy);
+            const mapping = busy.filter((w) => w.mapping);
             let html = '';
-            if (busy.length) {
+            if (mapping.length) {
+                html += notice('warn', '<b>Map only is on.</b> Turn it off to test the outputs or hold them on. ' +
+                    '<button type="button" class="lnk" data-act="stop">Turn Map only off ›</button>');
+            } else if (busy.length) {
                 html += notice('warn', '<b>' + esc(busy.length === owls.length ? 'Detection is on.' : busy.map((w) => w.name).join(', ') + ' detecting.') +
                     '</b> Turn it off to test single outputs. <button type="button" class="lnk" data-act="stop">Turn detection off ›</button>');
             }
@@ -1081,7 +1151,7 @@
         modelRows: modelRows, renderAIModels: renderAIModels, toggleClass: toggleClass, chooseClass: chooseClass,
         confirm: confirmSheet, choose: choiceSheet, prompt: promptSheet,
         askNozzleDistance: askNozzleDistance,
-        guardedFetch: guardedFetch, hold: hold, sprayNotice: sprayNotice, stepper: stepper, repeatPress: repeatPress, typeNumber: typeNumber,
+        guardedFetch: guardedFetch, hold: hold, sprayNotice: sprayNotice, isMapping: isMapping, canMap: canMap, mapNotices: mapNotices, renderMapCard: renderMapCard, stepper: stepper, repeatPress: repeatPress, typeNumber: typeNumber,
         paramSteppers: paramSteppers, showParam: showParam, stepOff: stepOff, showModeSettings: showModeSettings,
         TRACK_PRESETS: TRACK_PRESETS, trackPreset: trackPreset,
         livePop: livePop, nozzleTest: nozzleTest, RESOLUTIONS: RESOLUTIONS, resolutionKey: resolutionKey,

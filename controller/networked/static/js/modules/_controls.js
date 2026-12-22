@@ -225,6 +225,16 @@ function toggleAllNozzles() {
 }
 
 // ============================================
+// MAP ONLY: detection for the map, every output off, on every OWL
+// ============================================
+
+function toggleMapOnly() {
+    const on = !Object.values(owlsData).some((o) => o && o.connected && OwlUI.isMapping(o));
+    _mainPressAt = 0;                // the switches follow what the OWLs report
+    sendCommand('all', 'set_map_only', on);
+}
+
+// ============================================
 // TRACKING
 // ============================================
 

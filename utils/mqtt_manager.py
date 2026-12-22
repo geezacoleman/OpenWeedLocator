@@ -647,6 +647,8 @@ class OWLMQTTPublisher:
             # and which are on for a nozzle test (0-based relay numbers)
             'relay_num': None,
             'nozzle_test': [],
+            # What is being logged for the map (utils/detection_log.py status())
+            'mapping': {},
             # ByteTrack + persistence values in use (TRACK_PARAM_KEYS)
             'track_params': {},
             # Painted LUT detection profiles
@@ -1269,7 +1271,7 @@ class OWLMQTTPublisher:
         legacy fields are set here from its answer, or from the request when
         there is no OWL to ask. Caller holds state_lock."""
         self.state['detection_enable'] = (mode == 'spot')
-        self.state['detection_mode'] = self._MODE_CODES[mode]
+        self.state['detection_mode'] = self._MODE_CODES.get(mode, 1)
         request = getattr(self.owl_instance, 'request_spray', None) if self.owl_instance else None
         result = request(mode, source=source) if callable(request) else None
         if isinstance(result, dict):
@@ -1298,6 +1300,20 @@ class OWLMQTTPublisher:
                     return
                 self.logger.info(f"Spot spraying requested: {wanted}")
                 self._request_spray('spot' if wanted else 'off')
+
+            elif action == 'set_map_only':
+                # Detection for the map with every output off. The OWL
+                # refuses it while the spray switch is on. Off ends Map only
+                # and nothing else.
+                try:
+                    wanted = parse_switch(command.get('value'))
+                except ValueError as e:
+                    self.logger.warning(f"set_map_only refused: {e}")
+                    return
+                if wanted:
+                    self._request_spray('map')
+                elif (self.state.get('spray') or {}).get('request') == 'map':
+                    self._request_spray('off')
 
             elif action == 'set_image_sample_enable':
                 try:
@@ -4309,13 +4325,14 @@ class OWLMQTTPublisher:
         the nozzles are doing, why they differ, and every active fault. The
         legacy fields follow the request so older dashboards and the cloud
         keep working: detection_enable = spot requested, detection_mode =
-        requested mode code, fault = most urgent fault."""
+        requested mode code (Map only reads as off), fault = most urgent
+        fault."""
         faults = list(spray.get('faults') or [])
         request = spray.get('request', 'off')
         with self.state_lock:
             self.state['spray'] = {k: spray.get(k) for k in
                                    ('request', 'source', 'requested_at', 'effective', 'reason',
-                                    'reason_text', 'since')}
+                                    'reason_text', 'since', 'refusal', 'map_ended_by_switch')}
             self.state['faults'] = faults
             self.state['fault'] = faults[0] if faults else None
             self.state['nozzle_test'] = list(spray.get('test') or [])
@@ -4323,6 +4340,12 @@ class OWLMQTTPublisher:
             self.state['detection_mode'] = {'spot': 0, 'off': 1, 'blanket': 2}.get(request, 1)
             self.state['last_update'] = time.time()
         self._publish_state()
+
+    def set_mapping(self, mapping):
+        """What the detection log is doing (DetectionLog.status()). Rides on
+        the next state message: the counts change all the time."""
+        with self.state_lock:
+            self.state['mapping'] = mapping
 
     def set_fault(self, fault):
         """Publish a spraying fault so dashboards/app can show it, or clear it
@@ -4835,6 +4858,10 @@ class DashMQTTSubscriber:
             return {'success': False, 'error': f'Invalid parameter name. Valid options: {valid_params}'}
 
         return self._send_command('set_greenonbrown_param', param=param_name, value=param_value)
+
+    def set_map_only(self, value):
+        """Detection for the map with every output off, on or off"""
+        return self._send_command('set_map_only', value=bool(value))
 
     def set_detection_mode(self, mode):
         """Set detection mode: 0=spot spray, 1=off, 2=blanket"""

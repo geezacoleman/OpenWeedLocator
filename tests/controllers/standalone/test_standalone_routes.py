@@ -743,9 +743,11 @@ SPRAY_BUTTONS = [
     # an empty list is how the page stops a running test
     ('/api/nozzles/test', {'relays': []},
      {'action': 'test_nozzles', 'value': {'relays': [], 'duration_ms': 10000}}),
+    ('/api/map-only', {'on': True}, {'action': 'set_map_only', 'value': True}),
+    ('/api/map-only', {'on': 'false'}, {'action': 'set_map_only', 'value': False}),
 ]
-# one press of each of the six routes
-SPRAY_ROUTES = [SPRAY_BUTTONS[i] for i in (0, 1, 2, 3, 4, 9)]
+# one press of each of the seven routes
+SPRAY_ROUTES = [SPRAY_BUTTONS[i] for i in (0, 1, 2, 3, 4, 9, -1)]
 
 
 def _press(client, path, body):
@@ -817,6 +819,8 @@ class TestSprayButtons:
         ('/api/nozzles/test', {'relays': [True]}),
         ('/api/nozzles/test', {'relays': [1.5]}),
         ('/api/nozzles/test', {'relays': [1], 'duration_ms': 'soon'}),
+        ('/api/map-only', {}),
+        ('/api/map-only', {'on': 'maybe'}),
         ('/api/nozzles/hold', {'ms': 'soon'}),
         ('/api/nozzles/hold', {'ms': [1500]}),
     ])

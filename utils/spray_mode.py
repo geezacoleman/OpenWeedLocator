@@ -19,6 +19,10 @@ Priority, highest first:
   5. a fault that stops detection, on_error = on, spraying requested -> blanket
   6. the operator's request
 
+Map only ('map') runs detection with every nozzle off, so rules 2 and 5 do
+not apply to it: it needs no switch, and no fault turns it into a blanket. A
+switch that is on ends it, and while one is on it cannot be started.
+
 An inhibit clears the stored request (owl.py does that), so spraying never
 comes back by itself: someone has to press Start (or flip the switch) again.
 
@@ -37,15 +41,23 @@ from dataclasses import dataclass, field
 OFF = 'off'
 SPOT = 'spot'
 BLANKET = 'blanket'
-MODES = (OFF, SPOT, BLANKET)
+MAP = 'map'                 # detection runs for the map, every nozzle off
+MODES = (OFF, SPOT, BLANKET, MAP)
+DETECTING = (SPOT, MAP)     # modes that run detection
 
-# Legacy detection_mode codes (MQTT set_detection_mode, Advanced switch)
+# What the relays do in each mode
+RELAY_MODE = {OFF: OFF, SPOT: SPOT, BLANKET: BLANKET, MAP: OFF}
+
+# Legacy detection_mode codes (MQTT set_detection_mode, Advanced switch).
+# Map only has none: anything that knows only the codes reads it as off.
 MODE_TO_CODE = {SPOT: 0, OFF: 1, BLANKET: 2}
 CODE_TO_MODE = {code: mode for mode, code in MODE_TO_CODE.items()}
 
 # Reasons resolve() can return
 FIRSTBOOT = 'firstboot'
 SWITCH_OFF = 'switch_off'
+SWITCH_ON = 'switch_on'     # Map only, with the spray switch on
+MAP_ONLY = 'map_only'       # an output test or hold, during Map only
 LINK_LOST = 'link_lost'
 FAULT_PREFIX = 'fault:'
 
@@ -53,6 +65,8 @@ FAULT_PREFIX = 'fault:'
 REASON_TEXT = {
     FIRSTBOOT: 'Setup not finished',
     SWITCH_OFF: 'Switch is off',
+    SWITCH_ON: 'Turn the spray switch off first',
+    MAP_ONLY: 'Map only is on',
     LINK_LOST: 'Lost contact with the controller',
     'fault:camera_lost': 'Camera fault',
     'fault:control_lost': 'Control fault',
@@ -82,14 +96,15 @@ def fault_code(reason):
 
 def is_inhibit(reason):
     """Reasons that clear the stored request when they start."""
-    return bool(reason) and (reason in (FIRSTBOOT, SWITCH_OFF, LINK_LOST)
+    return bool(reason) and (reason in (FIRSTBOOT, SWITCH_OFF, SWITCH_ON, LINK_LOST)
                              or reason.startswith(FAULT_PREFIX + 'off:'))
 
 
 @dataclass
 class SprayInputs:
-    request: str = OFF               # off | spot | blanket (the operator's choice)
-    switch: object = None            # None (no switch) | 'off' | 'on'
+    request: str = OFF               # off | spot | blanket | map (the operator's choice)
+    # None (no switch) | 'off' | 'on' (Ute) | 'spot' | 'blanket' (Advanced)
+    switch: object = None
     firstboot: bool = False
     # {code: detection_possible} for every active fault except link_lost
     faults: dict = field(default_factory=dict)
@@ -107,13 +122,16 @@ def resolve(inputs):
 
     if inputs.firstboot:
         return OFF, FIRSTBOOT
-    if inputs.switch == 'off':
+    if request == MAP:
+        if inputs.switch not in (None, 'off'):
+            return OFF, SWITCH_ON
+    elif inputs.switch == 'off':
         return OFF, SWITCH_OFF
     if inputs.faults and not on_error_on:
         return OFF, FAULT_PREFIX + 'off:' + _first(inputs.faults)
     if inputs.link_lost and request == BLANKET and not on_error_on:
         return OFF, LINK_LOST
-    if on_error_on and request != OFF:
+    if on_error_on and request in (SPOT, BLANKET):
         blind = [code for code, possible in inputs.faults.items() if not possible]
         if blind:
             return BLANKET, FAULT_PREFIX + _first(dict.fromkeys(blind))

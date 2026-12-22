@@ -48,6 +48,14 @@ class Boxes:
     def cls(self):
         return np.array([cls for _, cls, _ in self._rows], dtype=np.float32)
 
+    @property
+    def conf(self):
+        return np.array([conf for _, _, conf in self._rows], dtype=np.float32)
+
+    @property
+    def xyxy(self):
+        return np.array([xyxy for xyxy, _, _ in self._rows], dtype=np.float32)
+
     def __len__(self):
         return len(self._rows)
 

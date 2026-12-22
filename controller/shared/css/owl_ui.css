@@ -102,6 +102,7 @@ body.ou-app {
 .ou-view { display: none; height: 100%; min-height: 0; }
 .ou-view.is-on { display: grid; }
 .ou-body { gap: var(--ou-gap); padding: var(--ou-gap); }
+.ou-body.ou-map { grid-template-columns: 320px minmax(0, 1fr); }
 .ou-field { grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); }
 .ou-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0; }
 .ou-scroll { overflow-y: auto; overscroll-behavior: contain; }

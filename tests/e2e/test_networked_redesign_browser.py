@@ -17,6 +17,8 @@ Hailo-8, one on CPU, one offline) and drives Playwright at 1024x600,
     holding one sends test_nozzles to that OWL
   - Camera offers every image size from 320x240 to 1456x1088
   - Data, Map and every Settings panel render without JS errors
+  - Map only: the button on the Map tab, and what the screens say while it is
+    on, once the spray switch has ended it and when it could not start
 
 Run: python tests/e2e/test_networked_redesign_browser.py
 Set OWL_E2E_SHOTS=<dir> to keep screenshots (none are written otherwise).
@@ -144,6 +146,83 @@ def check_screen(page, label, problems):
         problems.append(f'{label}: small targets {res["small"][:6]}')
     if res['dots']:
         problems.append(f'{label}: middle dots {res["dots"]}')
+
+
+def check_map_only(browser, problems):
+    """One button for the rig on the Map tab. What every OWL says is one
+    line; what one OWL says is named."""
+    kept = {oid: dict(s) for oid, s in STATES.items()}
+
+    def report(oid, request, **mapping):
+        STATES[oid].update(
+            detection_enable=request == 'spot', detection_mode=0 if request == 'spot' else 1,
+            offset_configured=True, offset_cm=30.0, current_model='weeds-wheat-v3',
+            spray={'request': request, 'effective': request, 'reason': None, 'reason_text': ''},
+            mapping=dict({'on': request != 'off', 'position': True, 'placed': 600, 'no_position': 4}, **mapping))
+
+    for width, height, name in VIEWPORTS:
+        for oid in ('owl-1', 'owl-2'):
+            report(oid, 'off')
+        page = browser.new_page(viewport={'width': width, 'height': height})
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+
+        def expect(text, sel):
+            try:
+                page.wait_for_function('([s, t]) => document.querySelector(s).textContent.includes(t)',
+                                       arg=[sel, text], timeout=6000)
+            except Exception:
+                problems.append(f'{name}: {sel} does not say {text!r}: {page.inner_text(sel)!r}')
+
+        page.goto(BASE_URL + '/')
+        page.wait_for_selector('#view-field [data-rail] [data-owl="owl-1"]', timeout=8000)
+        page.click('#view-field [data-owl="owl-2"]')        # the Map tab is for all of them all the same
+        page.click('#mainNav [data-view="map"]')
+        page.wait_for_timeout(300)
+        SENT.clear()
+        page.click('#mapOnlySwitch')
+        page.wait_for_timeout(300)
+        if SENT != [('all', 'set_map_only', True)]:
+            problems.append(f'{name}: Map only sent {SENT}')
+        for oid in ('owl-1', 'owl-2'):
+            report(oid, 'map')
+        expect('Mapping. All outputs are off', '#mapOnlyHint')
+        expect('Mapping only', '#stateText')
+        expect('1,200', '#mapStats')
+        expect('Map only is on. All outputs are off.', '#mapNotices')
+        if page.inner_text('#mapNotices').count('Map only is on') != 1:
+            problems.append(f'{name}: Map only is said once for each OWL')
+        shot(page, f'map_only_{name}')
+        check_screen(page, f'{name} map only', problems)
+        report('owl-2', 'map', position=False)
+        expect('owl-2: No GPS position.', '#mapNotices')
+        # One OWL's spray switch was turned on
+        report('owl-2', 'spot')
+        STATES['owl-2']['spray']['map_ended_by_switch'] = True
+        expect('owl-2: Map only has ended: the spray switch was turned on.', '#mapNotices')
+        expect('owl-1: Map only is on.', '#mapNotices')
+        expect('On for 1 of 2 OWLs', '#mapOnlyHint')
+        shot(page, f'map_one_ended_{name}')
+        report('owl-2', 'map')
+        page.click('#mainNav [data-view="field"]')
+        page.click('#view-field [data-owl="all"]')
+        expect('Map only is on. All outputs are off.', '#fieldNotices')
+        shot(page, f'map_dashboard_{name}')
+        STATES['owl-2'].pop('mapping')
+        STATES['owl-2'].pop('spray')
+        page.click('#mainNav [data-view="map"]')
+        expect('owl-2: Update this OWL to use Map only. Its detection is off.', '#mapNotices')
+        SENT.clear()
+        page.click('#mapOnlySwitch')
+        page.wait_for_timeout(300)
+        if SENT != [('all', 'set_map_only', False)]:
+            problems.append(f'{name}: Map only off sent {SENT}')
+        if errors:
+            problems.append(f'{name}: map JS errors {errors[:2]}')
+        page.close()
+    for oid, state in kept.items():
+        STATES[oid].clear()
+        STATES[oid].update(state, last_seen=time.time())
 
 
 def run_checks():
@@ -326,6 +405,7 @@ def run_checks():
                 problems.append('Dashboard still warns after the nozzle distance was saved')
         except Exception as e:
             problems.append(f'nozzle distance pop-up: {e}')
+        check_map_only(browser, problems)
         browser.close()
 
     if problems:

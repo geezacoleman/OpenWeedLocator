@@ -15,6 +15,8 @@ at the kiosk sizes (EDATEC 7" 1024x600, Touch Display 2 1280x720, HMI3010
     installed" and Install AI when the OWL reports no AI
   - Tapping AI on a unit without AI keeps Colour and shows the notice
   - narrow: one column, tabs at the bottom, Settings list opens a page
+  - Map only: the button on the Map tab, and what the screens say while it is
+    on, once the spray switch has ended it and when it could not start
 
 Run: python tests/e2e/test_standalone_redesign_browser.py
 Set OWL_E2E_SHOTS=<dir> to keep screenshots (none are written otherwise).
@@ -278,6 +280,102 @@ def check_start_answer(browser, problems):
     STATE.update(before)
 
 
+def check_map_only(browser, problems):
+    """The Map tab's button, and what every screen says while it is on,
+    after the spray switch ended it, and when the OWL refused it."""
+    before = dict(STATE)
+    mqtt = FAKE['mqtt']
+    off = {'request': 'off', 'effective': 'off', 'reason': None, 'reason_text': ''}
+    STATE.update(detection_enable=False, detection_mode=1, offset_configured=True, spray=off,
+                 image_sample_enable=False, mapping={'on': False})
+    presses = []
+
+    def answer(on):
+        presses.append(on)
+        if on:
+            STATE.update(spray=dict(off, request='map', effective='map'), fault=None,
+                         mapping={'on': True, 'recording': True, 'position': True, 'placed': 1204,
+                                  'no_position': 0, 'capped': False, 'error': None})
+        else:
+            STATE.update(spray=off, mapping={'on': False})
+        return {'success': True}
+    mqtt.set_map_only.side_effect = answer
+
+    for width, height, name in (*VIEWPORTS, (390, 844, 'phone')):
+        page = browser.new_page(viewport={'width': width, 'height': height})
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+
+        def expect(text, where, sel):
+            try:
+                page.wait_for_function('([s, t]) => document.querySelector(s).textContent.includes(t)',
+                                       arg=[sel, text], timeout=6000)
+            except Exception:
+                problems.append(f'{name}: {where} does not say {text!r}: {page.inner_text(sel)!r}')
+
+        page.goto(BASE_URL + '/')
+        page.wait_for_function("document.getElementById('stateText').textContent !== 'Connecting'")
+        page.click('#mainNav [data-view="map"]')
+        shot(page, f'map_off_{name}')
+        check_screen(page, f'{name} map', problems, kiosk=width > 800)
+        presses.clear()
+        page.click('#mapOnlySwitch')
+        expect('Mapping. All outputs are off', 'the button', '#mapOnlyHint')
+        expect('Mapping only', 'the top bar', '#stateText')
+        expect('1,204', 'the count', '#mapStats')
+        if presses != [True]:
+            problems.append(f'{name}: Map only sent {presses}')
+        shot(page, f'map_on_{name}')
+        check_screen(page, f'{name} map on', problems, kiosk=width > 800)
+        page.click('#mainNav [data-view="field"]')
+        expect('Map only is on. All outputs are off.', 'the Dashboard', '#fieldNotices')
+        if page.get_attribute('#detectSwitch', 'aria-pressed') != 'false':
+            problems.append(f'{name}: Detection shows on during Map only')
+
+        STATE['mapping'] = dict(STATE['mapping'], position=False, no_position=9)
+        expect('Weeds are being counted but not placed on the map.', 'the Dashboard', '#fieldNotices')
+        STATE['fault'] = {'code': 'camera_lost', 'message': 'No frame from camera', 'action': 'blanket'}
+        expect('No frame from camera. All outputs are off.', 'the Dashboard', '#fieldNotices')
+        if 'All outputs on' in page.inner_text('#fieldNotices'):
+            problems.append(f'{name}: a fault says outputs are on during Map only')
+        STATE['fault'] = None
+
+        page.click('#mainNav [data-view="settings"]')
+        page.click('.ou-side [data-panel="nozzles"]')
+        expect('Map only is on.', 'Test outputs', '#nozzleTest')
+        if page.query_selector('#nozzleTest [data-nz]:not([disabled])'):
+            problems.append(f'{name}: outputs can be tested during Map only')
+        shot(page, f'map_test_outputs_{name}')
+        page.click('#nozzleTest [data-act="stop"]')
+        page.wait_for_timeout(500)
+        if presses != [True, False]:
+            problems.append(f'{name}: Turn Map only off sent {presses}')
+
+        # The spray switch: on ends it, and while on it cannot be started
+        page.reload()
+        page.wait_for_function("document.getElementById('stateText').textContent !== 'Connecting'")
+        STATE.update(detection_enable=True, detection_mode=0, spray=dict(
+            off, request='spot', effective='spot', map_ended_by_switch=True))
+        expect('Map only has ended: the spray switch was turned on.', 'the Dashboard', '#fieldNotices')
+        shot(page, f'map_ended_{name}')
+        STATE.update(spray=dict(STATE['spray'], map_ended_by_switch=False, refusal={
+            'request': 'map', 'reason': 'switch_on', 'reason_text': 'Turn the spray switch off first'}))
+        mqtt.set_map_only.side_effect = lambda on: {'success': True}
+        page.click('#mainNav [data-view="map"]')
+        page.click('#mapOnlySwitch')
+        expect('Map only did not start. Turn the spray switch off first.', 'the Map tab', '#mapNotices')
+        if page.get_attribute('#mapOnlySwitch', 'aria-pressed') != 'false':
+            problems.append(f'{name}: a refused Map only shows as on')
+        shot(page, f'map_refused_{name}')
+        mqtt.set_map_only.side_effect = answer
+        STATE.update(detection_enable=False, detection_mode=1, spray=off, mapping={'on': False})
+        if errors:
+            problems.append(f'{name}: map JS errors {errors[:2]}')
+        page.close()
+    STATE.clear()
+    STATE.update(before)
+
+
 def run_checks():
     from playwright.sync_api import sync_playwright
     serve(build_app())
@@ -485,6 +583,7 @@ def run_checks():
         check_models(browser, problems)
         check_last_class(browser, problems)
         check_start_answer(browser, problems)
+        check_map_only(browser, problems)
         browser.close()
 
     shutil.rmtree(TMP, ignore_errors=True)

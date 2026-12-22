@@ -9,6 +9,7 @@
     height: 100%;
     overflow: hidden;
 }
+@media (max-width: 839px) { .gps-panel { height: 60vh; } }
 
 /* Leaflet map fills the panel behind all overlays */
 .gps-map {

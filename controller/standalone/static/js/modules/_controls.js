@@ -216,6 +216,7 @@ function whyNotStarted(mode) {
             const spray = d && d.spray;
             if (!spray || spray.request === mode) return '';
             if (Date.now() < giveUpAt) return new Promise(done => setTimeout(done, 250)).then(look);
+            if (spray.refusal && spray.refusal.request === mode) return spray.refusal.reason_text + '.';
             return window.OwlUI.sprayNotice(d) || spray.reason_text || 'No answer from the OWL. Try again.';
         });
     return look();
@@ -547,6 +548,31 @@ function stopAllNozzles() {
         })
         .catch(error => {
             showNotification('Error', error.message || 'Could not turn outputs off', 'error');
+        });
+}
+
+/* --------------------------------------------------------------------------
+   Map only: detection for the map, every output off
+   -------------------------------------------------------------------------- */
+
+function setMapOnly(on) {
+    return apiRequest('/api/map-only', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ on: on })
+    })
+        .then(response => response.json())
+        .then(data => {
+            if (!data.success) throw new Error(data.error || 'Could not change Map only');
+            return on ? whyNotStarted('map') : '';
+        })
+        .then(why => {
+            if (why) showNotification('Map only did not start', why, 'warning');
+            else showNotification('Map only', on ? 'Mapping. All outputs are off' : 'Map only is off', 'success');
+            updateSystemStats();
+        })
+        .catch(error => {
+            showNotification('Error', error.message || 'Could not change Map only', 'error');
         });
 }
 

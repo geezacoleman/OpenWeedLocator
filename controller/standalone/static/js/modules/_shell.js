@@ -57,6 +57,7 @@ const Shell = (function () {
         initCamera();
         initNozzles();
         initGeometry();
+        $('mapOnlySwitch').addEventListener('click', () => setMapOnly(!UI().isMapping(last)));
         initTracking();
         initMaintenance();
         initData();
@@ -190,6 +191,7 @@ const Shell = (function () {
         const detecting = !!(d.detection_running ?? d.detection_enable);
         const recording = !!(d.recording ?? d.image_sample_enable);
         const blanket = d.detection_mode === 2;
+        const mapping = UI().isMapping(d);
 
         // Top bar
         $('unitName').textContent = d.hostname ? d.hostname.toUpperCase().replace(/^OWL(\d)/, 'OWL-$1') : 'OWL';
@@ -202,6 +204,7 @@ const Shell = (function () {
         else if (d.fault) state = ['bad', 'Fault'];
         else if (blanket) state = ['', 'All outputs on'];
         else if (detecting) state = ['', 'Detecting'];
+        else if (mapping) state = ['', 'Mapping only'];
         else if (recording) state = ['rec', 'Recording'];
         $('stateDot').className = 'ou-dot ' + state[0];
         $('stateText').textContent = state[1];
@@ -210,7 +213,7 @@ const Shell = (function () {
         UI().setSwitch($('detectSwitch'), detecting && !blanket, { go: detecting && !blanket });
         $('sprayHint').innerHTML = detecting && !blanket
             ? UI().joinSep([UI().MODE_LABELS[mode], typeof d.relay_num === 'number' ? d.relay_num + ' nozzles' : null])
-            : UI().esc(blanket ? 'Off while all outputs are on' : 'Off');
+            : UI().esc(blanket ? 'Off while all outputs are on' : mapping ? 'Map only is on' : 'Off');
         UI().setSwitch($('recordSwitch'), recording, { rec: true });
         renderRecordHint(d, recording);
         UI().setSwitch($('nozzleSwitch'), blanket, { go: blanket });
@@ -220,6 +223,8 @@ const Shell = (function () {
         $('liveModeChip').textContent = UI().MODE_LABELS[mode];
 
         renderNotices(d);
+        UI().renderMapCard({ card: $('mapOnlySwitch'), hint: $('mapOnlyHint'), notices: $('mapNotices'), stats: $('mapStats') },
+            d.owl_running ? [d] : [], () => 'This OWL');
         renderDetectNotice();
         renderTracking(d);
 
@@ -328,9 +333,10 @@ const Shell = (function () {
     function renderNotices(d) {
         const out = [];
         const UIx = UI();
-        if (d.fault) out.push(UIx.notice('bad', '<b>Fault: ' + UIx.esc(d.fault.message) + '.</b> ' + UIx.esc(FAULT_ACTIONS[d.fault.action] || '')));
+        if (d.fault) out.push(UIx.notice('bad', '<b>Fault: ' + UIx.esc(d.fault.message) + '.</b> ' + UIx.esc(UIx.isMapping(d) ? 'All outputs are off.' : FAULT_ACTIONS[d.fault.action] || '')));
         const stopped = UIx.sprayNotice(d);
         if (stopped) out.push(UIx.notice('warn', '<b>' + UIx.esc(stopped) + '</b>'));
+        UIx.mapNotices([d], () => '').forEach((n) => out.push(n));
         if (d.algorithm_error) out.push(UIx.notice('bad', '<b>Detection could not start.</b> ' + UIx.esc(d.algorithm_error)));
         if (d.class_warning) out.push(UIx.notice('warn', '<b>' + 'Check the classes.</b> ' + UIx.esc(d.class_warning)));
         const aiNote = UIx.aiNotice(d);
@@ -654,7 +660,7 @@ const Shell = (function () {
         // Asked up front on a unit that can time sprays from travel speed
         UI().askNozzleDistance({
             needed: d.offset_configured === false && d.travel_timing === true && typeof d.offset_cm === 'number',
-            spraying: !!d.detection_enable || d.detection_mode === 2,
+            spraying: !!d.detection_enable || d.detection_mode === 2 || UI().isMapping(d),
             value: d.offset_cm,
             save: (cm) => sendGeometry('offset_cm', cm).then(() => {
                 showNotification('Actuation timing', 'Output distance saved: ' + cm + ' cm', 'success', 2500);
@@ -685,14 +691,16 @@ const Shell = (function () {
             owls: () => (last.owl_running ? [{
                 id: 'owl', name: 'Outputs',
                 relays: typeof last.relay_num === 'number' && last.relay_num > 0 ? last.relay_num : null,
-                busy: !!last.detection_enable || last.detection_mode === 2,
+                busy: !!last.detection_enable || last.detection_mode === 2 || UI().isMapping(last),
+                mapping: UI().isMapping(last),
             }] : []),
             send: (id, relays, ms) => apiRequest('/api/nozzles/test', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ relays: relays, duration_ms: ms }),
             }).catch(() => {}),
             stopSpraying: () => {
-                const fn = last.detection_mode === 2 ? stopAllNozzles : stopDetection;
+                const fn = UI().isMapping(last) ? () => setMapOnly(false)
+                    : last.detection_mode === 2 ? stopAllNozzles : stopDetection;
                 fn().then(() => updateSystemStats()).catch(() => {});
             },
         });

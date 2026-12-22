@@ -715,6 +715,10 @@ class RelayController:
         # so it must only record the fact (owl.py raises the fault on its
         # next sync tick) and never take another lock.
         self.on_stuck = None
+        # Called as (relay, on) each time a relay has been switched, for the
+        # record of what was sprayed. The same rules: it runs on a relay's own
+        # thread, so it must return at once and never take a lock.
+        self.on_switch = None
 
         # The one mode the nozzles are in. Only set_mode() changes it, and
         # this class is the only GPIO writer: consumers act in 'spot' only,
@@ -964,6 +968,8 @@ class RelayController:
             self.relay.relay_off(relay, verbose=False)
 
         try:
+            if self.on_switch:
+                self.on_switch(relay, on)
             if on and self.status_led:
                 self.status_led.blink(on_time=0.1, n=1, background=True)
             if self.vis:

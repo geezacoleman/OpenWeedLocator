@@ -158,11 +158,14 @@ def _compute_sha256(filepath):
 # Spray state shared by push, reconciliation and the buttons
 # --------------------------------------------------------------------------
 
+SPRAY_CHOICES = ('off', 'spot', 'blanket', 'map')
+
+
 def desired_spray(merged):
-    """'off' | 'spot' | 'blanket' from a merged desired state, or None when
+    """'off' | 'spot' | 'blanket' | 'map' from a merged desired state, or None when
     the screen has not asked for anything yet. Older entries (detection_enable
     / detection_mode, e.g. collect mode) are read too."""
-    if merged.get('spray') in ('off', 'spot', 'blanket'):
+    if merged.get('spray') in SPRAY_CHOICES:
         return merged['spray']
     if merged.get('detection_mode') == 2:
         return 'blanket'
@@ -173,8 +176,16 @@ def desired_spray(merged):
     return None
 
 
+def can_map(state):
+    """Does this OWL know Map only? One that does reports 'mapping'."""
+    return isinstance(state.get('mapping'), dict)
+
+
 def spray_command(spray):
-    """The one command that means `spray` on every OWL version."""
+    """The one command that means `spray` on every OWL version. 'map' is only
+    for an OWL that can_map()."""
+    if spray == 'map':
+        return {'action': 'set_map_only', 'value': True}
     if spray == 'blanket':
         return {'action': 'set_detection_mode', 'value': 2}
     return {'action': 'set_detection_enable', 'value': spray == 'spot'}
@@ -184,7 +195,7 @@ def reported_spray(state):
     """(request, reason) an OWL reports. v3.27+ sends 'spray'; older OWLs
     only detection_enable / detection_mode (and never a reason)."""
     spray = state.get('spray')
-    if isinstance(spray, dict) and spray.get('request') in ('off', 'spot', 'blanket'):
+    if isinstance(spray, dict) and spray.get('request') in SPRAY_CHOICES:
         return spray['request'], spray.get('reason'), spray.get('source')
     if state.get('detection_mode') == 2:
         return 'blanket', None, None
@@ -235,7 +246,7 @@ class CentralController:
 
         # State management
         self.owls_state = {}
-        self.desired_state = {}  # {device_id: {'spray': 'off'|'spot'|'blanket', ...}}
+        self.desired_state = {}  # {device_id: {'spray': one of SPRAY_CHOICES, ...}}
         # Reconciliation (check_connections): when each OWL was last sent its
         # spray state, how many sends went unanswered, and what the card says
         self._spray_books()
@@ -778,7 +789,7 @@ class CentralController:
         for oid, state in owls.items():
             merged = dict(self.desired_state.get('all', {}))
             merged.update(self.desired_state.get(oid, {}))
-            desired = desired_spray(merged)
+            desired = self._spray_for(oid, desired_spray(merged))
             if desired is None:
                 continue
             reported, reason, source = reported_spray(state)
@@ -801,6 +812,14 @@ class CentralController:
             if reported == desired:
                 self._set_spray_notice(oid, None)
                 self._spray_unanswered[oid] = 0
+                continue
+            refusal = spray_block.get('refusal') or {}
+            if desired == 'map' and refusal.get('request') == 'map':
+                # Its spray switch is on: the screen shows what it is doing
+                self.desired_state.setdefault(oid, {})['spray'] = reported
+                self._spray_unanswered[oid] = 0
+                self._set_spray_notice(oid, None)
+                logger.info(f"{oid} refused Map only ({refusal.get('reason')})")
                 continue
             if reason and reported == 'off':
                 # The OWL stopped and said why: adopt it (screen shows off)
@@ -854,6 +873,7 @@ class CentralController:
             return
         any_detecting = any(
             s.get('detection_enable', False) or s.get('image_sample_enable', False)
+            or reported_spray(s)[0] == 'map'
             for s in self.owls_state.values()
             if s.get('connected', False)
         )
@@ -911,7 +931,7 @@ class CentralController:
             return
 
         topic = f"owl/{device_id}/commands"
-        spray = desired_spray(merged)
+        spray = self._spray_for(device_id, desired_spray(merged))
         if spray is not None:
             # Exactly one command, with the same meaning on old and new OWLs
             # (an old OWL in blanket turned everything off on
@@ -1383,6 +1403,48 @@ class CentralController:
             self._spray_unanswered[oid] = 0
             self._set_spray_notice(oid, None)
 
+    def _spray_for(self, oid, spray):
+        """What `spray` means for this OWL: one too old for Map only is off."""
+        if spray == 'map' and not can_map(self.owls_state.get(oid, {})):
+            return 'off'
+        return spray
+
+    def _set_map_only(self, device_id, on):
+        """Map only on: detection for the map, every output off. Off ends Map
+        only and leaves an OWL that is doing anything else alone."""
+        with self.mqtt_lock:
+            known = {oid: dict(st) for oid, st in self.owls_state.items()}
+        targets = [oid for oid, st in known.items() if st.get('connected', False)
+                   and device_id in ('all', oid)]
+        if on:
+            if not any(can_map(known[oid]) for oid in targets):
+                return {'success': False, 'refused': True,
+                        'error': ('Update the OWLs to use Map only.' if targets
+                                  else 'No OWL connected.')}
+            self._store_spray(device_id, 'map')
+        else:
+            targets = [oid for oid in targets
+                       if desired_spray(self._merged_desired(oid)) == 'map'
+                       or reported_spray(known[oid])[0] == 'map']
+            for oid, desired in list(self.desired_state.items()):
+                if desired.get('spray') == 'map' and (device_id == 'all' or oid == device_id):
+                    desired['spray'] = 'off'
+            self._spray_books()
+            for oid in targets:
+                if device_id != 'all':
+                    self.desired_state.setdefault(oid, {})['spray'] = 'off'
+                self._spray_sent_at[oid] = time.time()
+                self._spray_unanswered[oid] = 0
+        sent_to = []
+        for oid in targets:
+            payload = (spray_command(self._spray_for(oid, 'map')) if on
+                       else {'action': 'set_map_only', 'value': False})
+            result = self.mqtt_client.publish(f"owl/{oid}/commands", json.dumps(payload))
+            if result.rc == mqtt.MQTT_ERR_SUCCESS:
+                sent_to.append(oid)
+        return {'success': len(sent_to) == len(targets),
+                'message': f"Sent to {len(sent_to)} OWLs", 'targets': sent_to}
+
     def _send_hold(self, device_id, lease):
         """hold_spray to each target. An OWL from before v3.27 has no lease:
         it gets the old blanket on / off instead (the screen's hold button
@@ -1418,13 +1480,14 @@ class CentralController:
         # On/off commands: a value that is not clearly on or off is refused
         # (the string "false" used to count as on and started spraying).
         # None still means "toggle" where the action supports it.
-        if action in ('toggle_detection', 'toggle_recording', 'set_recording_paused') and value is not None:
+        if action in ('toggle_detection', 'toggle_recording', 'set_recording_paused',
+                      'set_map_only') and value is not None:
             try:
                 value = parse_switch(value)
             except ValueError as e:
                 return {'success': False, 'error': f'{action}: {e}', 'refused': True}
-        if action == 'set_recording_paused' and value is None:
-            return {'success': False, 'error': 'set_recording_paused needs true or false', 'refused': True}
+        if action in ('set_recording_paused', 'set_map_only') and value is None:
+            return {'success': False, 'error': f'{action} needs true or false', 'refused': True}
 
         # Build payload
         payload = {'action': action}
@@ -1447,6 +1510,9 @@ class CentralController:
                 self._set_all('image_sample_enable', bool(value))
             else:
                 self.desired_state.setdefault(device_id, {})['image_sample_enable'] = bool(value)
+
+        elif action == 'set_map_only':
+            return self._set_map_only(device_id, value)
 
         elif action == 'toggle_all_nozzles':
             # Blanket on/off, for the OWL asked (it used to set the fleet)
@@ -2000,7 +2066,7 @@ def _collect_owls_snapshot():
             'connected': bool(s.get('connected')),
             'recording': bool(s.get('image_sample_enable')),
             'paused': bool(s.get('image_sample_enable') and capture.get('paused')),
-            'detection': bool(s.get('detection_enable')),
+            'detection': bool(s.get('detection_enable')) or reported_spray(s)[0] == 'map',
             'saved_count': capture.get('saved_count', 0),
             'session_id': capture.get('session_id'),
             'record_mode': capture.get('record_mode'),

@@ -51,6 +51,7 @@
     <div class="ou-title"><b id="unitName">OWL</b><span id="activeConfigName"></span></div>
     <nav class="ou-nav" id="mainNav" role="tablist" aria-label="Pages">
         <button type="button" role="tab" data-view="field" aria-selected="true"><span data-icon="field"></span>Dashboard</button>
+        <button type="button" role="tab" data-view="map" aria-selected="false"><span data-icon="map"></span>Map</button>
         <button type="button" role="tab" data-view="data" aria-selected="false"><span data-icon="data"></span>Data</button>
         <button type="button" role="tab" data-view="settings" aria-selected="false"><span data-icon="settings"></span>Settings</button>
     </nav>
@@ -138,6 +139,19 @@
             <div class="geo-panel" id="standalone-geometry-panel"></div>
         </div>
     </div>
+
+    <!-- ============ MAP ============ -->
+    <section class="ou-view ou-body ou-map" id="view-map">
+        <div class="ou-col">
+            <button type="button" class="ou-card ou-prime is-big" id="mapOnlySwitch" aria-pressed="false">
+                <span class="txt"><span class="ttl">Map only</span><span class="hint" id="mapOnlyHint">Maps weeds, all outputs off</span></span>
+                <span class="ou-sw"></span>
+            </button>
+            <div class="ou-notices" id="mapNotices"></div>
+            <div class="ou-stats" id="mapStats"></div>
+            <p class="ou-hint">Weeds are logged for the map while Detection is on too.</p>
+        </div>
+    </section>
 
     <!-- ============ DATA ============ -->
     <section class="ou-view ou-body ou-data" id="view-data">

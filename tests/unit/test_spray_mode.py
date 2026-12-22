@@ -15,7 +15,7 @@ off" unless the product owner changed the rule and the page with it.
 All 360 combinations (3 requests x 3 switch states x first-boot x 5 fault
 sets x on_error x link) are still walked: 180 by the first-boot test, 60 by
 the switch-off test and 120 by the 20 table rows (3 requests x 2 switch
-states each).
+states each). Map only is a fourth request with its own walk (TestMapOnly).
 """
 
 import itertools
@@ -23,7 +23,7 @@ import itertools
 import pytest
 
 from utils import spray_mode as sm
-from utils.spray_mode import OFF, SPOT, BLANKET, SprayInputs, resolve
+from utils.spray_mode import OFF, SPOT, BLANKET, MAP, SprayInputs, resolve
 
 # {code: detection still possible}
 FAULTS = {
@@ -140,10 +140,47 @@ class TestRules:
 
 
 @pytest.mark.unit
+class TestMapOnly:
+    """Detection runs, every nozzle is off, whatever else is true."""
+
+    @pytest.mark.parametrize('switch', [None, 'off', 'on', 'spot', 'blanket'])
+    @pytest.mark.parametrize('firstboot', [False, True])
+    def test_no_combination_switches_a_nozzle_on(self, switch, firstboot):
+        for faults, on_error, link_lost in itertools.product(
+                FAULTS.values(), ('off', 'on'), (False, True)):
+            mode, _ = resolve(SprayInputs(request=MAP, switch=switch, firstboot=firstboot,
+                                          faults=dict(faults), on_error=on_error, link_lost=link_lost))
+            assert sm.RELAY_MODE[mode] == OFF, (faults, on_error, link_lost)
+
+    @pytest.mark.parametrize('switch', [None, 'off'])
+    @pytest.mark.parametrize('link_lost', [False, True])
+    def test_it_runs_with_no_switch_or_the_switch_off(self, switch, link_lost):
+        assert resolve(SprayInputs(request=MAP, switch=switch, link_lost=link_lost)) == (MAP, None)
+
+    @pytest.mark.parametrize('switch', ['on', 'spot', 'blanket'])
+    def test_a_switch_that_is_on_ends_it(self, switch):
+        mode, reason = resolve(SprayInputs(request=MAP, switch=switch))
+        assert (mode, reason) == (OFF, 'switch_on') and sm.is_inhibit(reason)
+
+    @pytest.mark.parametrize('fault', ['relay stuck', 'control lost', 'camera lost'])
+    def test_a_fault_ends_it_under_on_error_off_and_not_under_on(self, fault):
+        faults = dict(FAULTS[fault])
+        code = 'fault:off:' + fault.replace(' ', '_')
+        assert resolve(SprayInputs(request=MAP, faults=faults, on_error='off')) == (OFF, code)
+        assert resolve(SprayInputs(request=MAP, faults=faults, on_error='on')) == (MAP, None)
+
+    def test_first_boot_blocks_it(self):
+        assert resolve(SprayInputs(request=MAP, firstboot=True)) == (OFF, 'firstboot')
+
+    def test_anything_that_knows_only_the_old_codes_reads_it_as_off(self):
+        assert MAP not in sm.MODE_TO_CODE
+
+
+@pytest.mark.unit
 class TestHelpers:
     @pytest.mark.parametrize('reason, inhibit', [
         ('firstboot', True), ('switch_off', True), ('link_lost', True),
-        ('fault:off:camera_lost', True), ('fault:camera_lost', False), (None, False), ('', False),
+        ('switch_on', True), ('fault:off:camera_lost', True), ('fault:camera_lost', False), (None, False), ('', False),
     ])
     def test_is_inhibit(self, reason, inhibit):
         assert sm.is_inhibit(reason) is inhibit
@@ -166,5 +203,5 @@ class TestHelpers:
         assert sm.top_fault([]) is None
 
     def test_mode_codes_round_trip(self):
-        for mode in sm.MODES:
+        for mode in (OFF, SPOT, BLANKET):
             assert sm.CODE_TO_MODE[sm.MODE_TO_CODE[mode]] == mode

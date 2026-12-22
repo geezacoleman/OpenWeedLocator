@@ -297,12 +297,15 @@ class GreenOnGreen:
         maps(); with tracking on, pass it the smoothed class."""
         found = []
         for result in self._last_results:
-            ids = result.boxes.id
-            for i, box in enumerate(result.boxes):
-                x1, y1, x2, y2 = map(int, box.xyxy[0])
-                found.append({'cls': int(box.cls[0]), 'conf': float(box.conf[0]),
-                              'box': [x1, y1, x2 - x1, y2 - y1],
-                              'track_id': int(ids[i]) if ids is not None and len(ids) else None})
+            boxes = result.boxes
+            if not len(boxes):
+                continue
+            ids = boxes.id.tolist() if boxes.id is not None and len(boxes.id) else None
+            rows = zip(boxes.xyxy.tolist(), boxes.cls.tolist(), boxes.conf.tolist())
+            for i, (corners, cls, conf) in enumerate(rows):
+                x1, y1, x2, y2 = map(int, corners)
+                found.append({'cls': int(cls), 'conf': conf, 'box': [x1, y1, x2 - x1, y2 - y1],
+                              'track_id': int(ids[i]) if ids else None})
         return found
 
     def _build_dilate_kernel(self, px):

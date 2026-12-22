@@ -701,6 +701,20 @@ class OWLDashboard:
             result = self.mqtt_client.set_detection_enable(False)
             return _command_response(result, "Detection disabled via dashboard")
 
+        @self.app.route('/api/map-only', methods=['POST'])
+        def set_map_only():
+            """Map only: {on: true|false}. Detection runs for the map with
+            every output off. The OWL refuses it while the spray switch is on
+            (state 'spray' -> 'refusal' says why)."""
+            if not self.mqtt_client:
+                return jsonify({'success': False, 'error': 'MQTT not connected'}), 500
+            try:
+                on = parse_switch((request.get_json(silent=True) or {}).get('on'))
+            except ValueError as e:
+                return jsonify({'success': False, 'error': str(e)}), 400
+            result = self.mqtt_client.set_map_only(on)
+            return _command_response(result, f"Map only {'on' if on else 'off'} via dashboard")
+
         @self.app.route('/api/recording/start', methods=['POST'])
         def start_recording():
             if self._is_hardware_locked('recording'):
@@ -1184,6 +1198,8 @@ class OWLDashboard:
                 # v3.27 spray owner: what was asked, what the nozzles do and
                 # why they differ; every active fault
                 'spray': mqtt_state.get('spray'),
+                # What is being logged for the map (utils/detection_log.py)
+                'mapping': mqtt_state.get('mapping') or {},
                 'faults': mqtt_state.get('faults') or [],
                 'config_name': mqtt_state.get('config_name', ''),
                 'config_unsaved': mqtt_state.get('config_unsaved', False),

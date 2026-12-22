@@ -124,7 +124,16 @@
     </section>
 
     <!-- ============ MAP (GPS) ============ -->
-    <section class="ou-view ou-body" id="view-map" style="grid-template-columns:minmax(0,1fr)">
+    <section class="ou-view ou-body ou-map" id="view-map">
+        <div class="ou-col">
+            <button type="button" class="ou-card ou-prime is-big" id="mapOnlySwitch" aria-pressed="false">
+                <span class="txt"><span class="ttl">Map only</span><span class="hint" id="mapOnlyHint">Maps weeds, all outputs off</span></span>
+                <span class="ou-sw"></span>
+            </button>
+            <div class="ou-notices" id="mapNotices"></div>
+            <div class="ou-stats" id="mapStats"></div>
+            <p class="ou-hint">For every OWL on the rig. Weeds are logged for the map while Detection is on too.</p>
+        </div>
         <div class="gps-panel ou-card" id="view-gps">
             <div class="gps-map" id="gps-map"></div>
             <div class="gps-status-banner disconnected gps-overlay-top" id="gps-status-banner">
