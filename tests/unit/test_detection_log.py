@@ -380,7 +380,7 @@ def wait_for_error(log):
 def test_storage_that_cannot_be_written_is_reported_and_never_raised(log, owl_home, caplog):
     (owl_home / 'maps').write_text('a file where the folder should be')
     log.drive(*[fix(m) for m in range(0, 600, 2)])
-    assert 'not being saved' in wait_for_error(log)
+    assert 'Map not saving' in wait_for_error(log)
     log.stop()
     assert 'not being saved' in caplog.text
 

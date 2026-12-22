@@ -4,7 +4,7 @@
 
    The redesign (2026-10-12) lives in /shared/css/owl_ui.css, shared with the
    standalone dashboard. This file adds the networked-only pieces kept from
-   before: geometry feeds, GPS map, gauges and actuation sliders, the
+   before: geometry feeds, gauges and actuation sliders, the
    per-device INI editor and the video modal.
 
    Path: controller/networked/static/css/style.css
@@ -28,9 +28,9 @@
 
 @import 'components/_config_tab.css';
 @import 'components/_video.css';
-@import 'components/_gps.css';
 @import 'components/_config_editor.css';
 @import 'components/_actuation.css';
 
 @import '../../../shared/css/_sliders.css';
 @import '../../../shared/css/owl_ui.css';
+@import '../../../shared/css/_maps.css';

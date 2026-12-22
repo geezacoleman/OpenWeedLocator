@@ -4,12 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>OWL Controller</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='lib/leaflet/leaflet.css') }}" />
+    <link rel="stylesheet" href="/shared/lib/leaflet/leaflet.css" />
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
     <link rel="stylesheet" href="/shared/css/numpad.css" />
     <link rel="stylesheet" href="/shared/css/_geometry.css" />
     <link rel="stylesheet" href="/shared/css/painter.css" />
-    <script src="{{ url_for('static', filename='lib/leaflet/leaflet.js') }}"></script>
+    <script src="/shared/lib/leaflet/leaflet.js"></script>
 </head>
 <body class="ou-app">
 <!-- Redesign 2026-10-12 (artifact redesign_v2): the standalone layout with
@@ -123,44 +123,20 @@
         </div>
     </section>
 
-    <!-- ============ MAP (GPS) ============ -->
+    <!-- ============ MAP ============ -->
     <section class="ou-view ou-body ou-map" id="view-map">
         <div class="ou-col">
             <button type="button" class="ou-card ou-prime is-big" id="mapOnlySwitch" aria-pressed="false">
-                <span class="txt"><span class="ttl">Map only</span><span class="hint" id="mapOnlyHint">Maps weeds, all outputs off</span></span>
+                <span class="txt"><span class="ttl">Map only</span><span class="hint" id="mapOnlyHint">Maps weeds, outputs off</span></span>
                 <span class="ou-sw"></span>
             </button>
             <div class="ou-notices" id="mapNotices"></div>
+            <div class="ou-notices" id="mapMessages"></div>
             <div class="ou-stats" id="mapStats"></div>
-            <p class="ou-hint">For every OWL on the rig. Weeds are logged for the map while Detection is on too.</p>
+            <span class="ou-list-head">Maps</span>
+            <div class="om-list" id="mapList"></div>
         </div>
-        <div class="gps-panel ou-card" id="view-gps">
-            <div class="gps-map" id="gps-map"></div>
-            <div class="gps-status-banner disconnected gps-overlay-top" id="gps-status-banner">
-                <span class="gps-status-icon" id="gps-status-icon"></span>
-                <span id="gps-status-text">GPS disconnected</span>
-            </div>
-            <div class="gps-compass-mini gps-overlay">
-                <div class="compass-ring">
-                    <span class="compass-label compass-n">N</span><span class="compass-label compass-e">E</span>
-                    <span class="compass-label compass-s">S</span><span class="compass-label compass-w">W</span>
-                    <div class="compass-arrow" id="compass-arrow"></div>
-                </div>
-                <div class="compass-heading" id="compass-heading">--°</div>
-            </div>
-            <div class="gps-speed-mini gps-overlay">
-                <div class="speed-value" id="gps-speed">--</div>
-                <div class="speed-unit">km/h</div>
-            </div>
-            <div class="gps-stats-strip gps-overlay">
-                <div class="gps-stat-block"><div class="gps-stat-label">Satellites</div>
-                    <div class="gps-accuracy-bar"><div class="gps-accuracy-fill" id="gps-accuracy-fill"></div></div>
-                    <div class="gps-stat-value" id="gps-satellites">--</div></div>
-                <div class="gps-stat-block"><div class="gps-stat-label">Distance</div><div class="gps-stat-value" id="gps-distance">0.00 km</div></div>
-                <div class="gps-stat-block"><div class="gps-stat-label">Time</div><div class="gps-stat-value" id="gps-time">0:00:00</div></div>
-                <div class="gps-stat-block"><div class="gps-stat-label">Area</div><div class="gps-stat-value" id="gps-area">0.00 ha</div></div>
-            </div>
-        </div>
+        <div class="ou-card om-card" id="mapCard"></div>
     </section>
 
     <!-- ============ SETTINGS ============ -->
@@ -174,6 +150,7 @@
             <button type="button" data-panel="profiles" aria-selected="false"><span class="t">Profiles</span></button>
             <button type="button" data-panel="spraying" aria-selected="false"><span class="t">Actuation</span></button>
             <button type="button" data-panel="nozzles" aria-selected="false"><span class="t">Test outputs</span></button>
+            <button type="button" data-panel="boom" aria-selected="false"><span class="t">Boom layout</span></button>
             <button type="button" data-panel="noktura" aria-selected="false"><span class="t">Noktura</span></button>
             <button type="button" data-panel="maint" aria-selected="false"><span class="t">Maintenance</span></button>
             <button type="button" data-panel="assistant" aria-selected="false"><span class="t">Assistant</span></button>
@@ -397,6 +374,12 @@
             <div class="ou-stack" id="nozzleTest"></div>
         </div>
 
+        <!-- Boom layout: where each OWL sits, for the maps -->
+        <div class="ou-panel" id="panel-boom">
+            <div class="ou-panel-head"><h2>Boom layout</h2></div>
+            <div class="ou-stack" id="boomLayout" style="gap:16px"></div>
+        </div>
+
         <!-- Noktura -->
         <div class="ou-panel" id="panel-noktura">
             <div class="ou-panel-head"><h2>Noktura</h2><small id="cloud-status-text">Not linked</small></div>
@@ -558,6 +541,7 @@
 <script src="/shared/js/collect_i18n.js"></script>
 <script src="/shared/js/collect_form.js"></script>
 <script src="/shared/js/owl_ui.js"></script>
+<script src="/shared/js/owl_maps.js"></script>
 
 <!-- App-specific JS modules -->
 <script src="{{ url_for('static', filename='js/modules/_core.js') }}"></script>
@@ -568,7 +552,6 @@
 <script src="{{ url_for('static', filename='js/modules/_video.js') }}"></script>
 <script src="{{ url_for('static', filename='js/modules/_config_editor.js') }}"></script>
 <script src="{{ url_for('static', filename='js/modules/_gps.js') }}"></script>
-<script src="{{ url_for('static', filename='js/modules/_gps_map.js') }}"></script>
 <script src="{{ url_for('static', filename='js/modules/_actuation.js') }}"></script>
 <script src="{{ url_for('static', filename='js/modules/_shell.js') }}"></script>
 {% if agent_enabled %}

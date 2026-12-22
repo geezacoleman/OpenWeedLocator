@@ -27,6 +27,7 @@ const Shell = (function () {
     let feedRetryAt = 0;       // back off 5 s after a failed snapshot
     let blocked = null;        // {mode, html} after a refused or blocked mode tap
     let aiPicked = {};         // device id -> class list being sent
+    let mapPicked = null;      // the rig's Map class list being sent
     let fleetUpdate = null;
     let updateTimer = null;
     let camValues = null;
@@ -61,6 +62,7 @@ const Shell = (function () {
         $('sessionsRefresh').addEventListener('click', () => { fetch('/api/collect/sessions/refresh', { method: 'POST' }).catch(() => {}); setTimeout(pollCollect, 1500); });
         $('camGeometry').addEventListener('click', () => { settings.open('colour', true); setTimeout(() => toggleGeometryEditor(), 100); });
         $('mapOnlySwitch').addEventListener('click', toggleMapOnly);
+        OwlMaps.mount({ list: $('mapList'), panel: $('mapCard'), notices: $('mapMessages') }, { openBoom: () => openSettings('boom'), owlName: owlName });
         $('rebootController').addEventListener('click', rebootController);
         $('fleetUpdateBtn').addEventListener('click', fleetUpdateStart);
         initCamera();
@@ -74,8 +76,8 @@ const Shell = (function () {
 
     function onView(name) {
         livePop.close();
-        if (name === 'map') { startGPSPolling(); if (typeof window.gpsMapShow === 'function') window.gpsMapShow(); }
-        else stopGPSPolling();
+        if (name === 'map') { OwlMaps.show(); startGPSPolling(); }
+        else { stopGPSPolling(); OwlMaps.hide(); }
         if (name === 'data') { pollCollect(); collectTimer = collectTimer || setInterval(pollCollect, 3000); }
         else if (collectTimer) { clearInterval(collectTimer); collectTimer = null; }
         if (name === 'settings') onPanel((settings.current() || {}).panel || 'colour');
@@ -87,6 +89,7 @@ const Shell = (function () {
         if (name === 'camera') loadCamera();
         if (name === 'ai') renderAIPanel();
         if (name === 'nozzles') nozzleTester.render();
+        if (name === 'boom') OwlMaps.boomPanel($('boomLayout'));
         if (name === 'maint') { renderMaint(); pollFleetUpdate(); }
     }
 
@@ -142,7 +145,7 @@ const Shell = (function () {
         const online = ids.filter((id) => owlsData[id] && owlsData[id].connected);
         const spraying = online.filter((id) => owlsData[id].detection_enable).length;
         let html = '<button type="button" class="ou-owl" data-owl="all" aria-selected="' + (_scope === 'all') + '"><div class="nm"><span>All OWLs</span></div><div class="st">' +
-            U.esc(!ids.length ? 'No OWLs yet' : spraying + ' of ' + ids.length + ' spraying') + '</div></button>';
+            U.esc(!ids.length ? 'No OWLs yet' : spraying + ' of ' + ids.length + ' detecting') + '</div></button>';
         ids.forEach((id) => {
             const live = owlsData[id] && owlsData[id].connected;
             const o = live ? owlsData[id] : (seen[id] || {});
@@ -575,6 +578,7 @@ const Shell = (function () {
             }
             const id = _scope;
             const picked = aiPicked[id] && Date.now() - aiPicked[id].at < 6000 ? aiPicked[id].list : null;
+            const pickedMap = mapPicked && Date.now() - mapPicked.at < 6000 ? mapPicked.list : null;
             const upd = ((fleetUpdate || {}).devices || {})[id];
             U.renderAIModels(el, o, {
                 setModel: (name) => { sendCommand(id, 'set_model', name); showToast('Loading ' + name + ' on ' + owlName(id), 'info'); },
@@ -585,6 +589,14 @@ const Shell = (function () {
                     renderAIPanel();
                     clearTimeout(aiPicked[id].timer);
                     aiPicked[id].timer = setTimeout(() => sendCommand(id, 'set_detect_classes', list), 600);
+                },
+                // One Map list for the whole rig, so its OWLs make one map
+                toggleMapClass: async (name, all) => {
+                    const list = await U.chooseMapClass(o, pickedMap || o.map_classes, picked || o.detect_classes, name, all);
+                    if (!list) return;
+                    clearTimeout((mapPicked || {}).timer);
+                    mapPicked = { list: list, at: Date.now(), timer: setTimeout(() => sendCommand('all', 'set_map_classes', list), 600) };
+                    renderAIPanel();
                 },
                 installAI: () => installAI([id]),
                 setupHailo: () => setupHailo([id]),
@@ -599,7 +611,7 @@ const Shell = (function () {
                     if (ok) sendCommand(id, 'delete_model', { model: name });
                 },
                 retryHailo: () => { sendCommand(id, 'retry_hailo'); showToast('Trying the Hailo again', 'info'); },
-            }, { pickedClasses: picked, update: upd ? upd.software_update : null,
+            }, { pickedClasses: picked, pickedMap: pickedMap, mapScope: 'Map applies to every OWL', update: upd ? upd.software_update : null,
                  noModelsHint: 'Upload models on the Model library page (Maintenance), then send them here.' });
             return;
         }

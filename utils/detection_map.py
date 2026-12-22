@@ -42,8 +42,7 @@ DENSITY_COLOURS = ('#fdcc8a', '#fc8d59', '#d7301f', '#7f0000')
 SEEN_COLOUR = '#b9c7d3'      # looked at, nothing found
 # Single weeds, by their class's place in the map's list of classes
 CLASS_COLOURS = ('#1565c0', '#7b1fa2', '#00796b', '#c2185b', '#5d4037', '#455a64', '#0097a7', '#827717')
-ACCURACY = ('Positions can be out by 2 to 3 m. Good for finding a patch or a rock, '
-            'not a single plant.')
+ACCURACY = 'GPS error 2 to 3 m'
 DAY = re.compile(r'\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])')
 OWL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}')
 RUN_ID = re.compile(r'\d{8}_[A-Za-z0-9][A-Za-z0-9_.-]{0,80}')
@@ -97,12 +96,12 @@ def _new_rows(path, at):
     lines = [line for line in data[:end].decode('utf-8', 'replace').split('\n') if line.strip()]
     try:
         rows = json.loads('[' + ','.join(lines) + ']')      # much faster than one by one
-    except ValueError:
+    except (ValueError, RecursionError):
         rows = []
         for line in lines:
             try:
                 rows.append(json.loads(line))
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
     return [_clean(row) for row in rows if isinstance(row, dict)], at + end
 
@@ -223,19 +222,19 @@ def clean_layout(data):
     order, offsets = data.get('order') or [], data.get('offsets') or {}
     if (not isinstance(order, list) or len(set(map(str, order))) != len(order) or len(order) > 64
             or not all(isinstance(o, str) and OWL_ID.fullmatch(o) for o in order)):
-        raise MapError('Put every OWL on the boom once')
+        raise MapError('List each OWL once')
     if not isinstance(offsets, dict):
-        raise MapError('Set the place of each OWL in metres')
+        raise MapError('Enter OWL positions in metres')
     kept = {}
     for owl, metres in offsets.items():
         if owl in order:
             if isinstance(metres, bool) or not isinstance(metres, (int, float)) or not -50 <= metres <= 50:
-                raise MapError('Set the place of each OWL in metres')
+                raise MapError('Enter OWL positions in metres')
             kept[owl] = round(float(metres), 2)
     return {'width': number('width', 0.5, 60, 'Boom width is 0.5 to 60 m'), 'order': order, 'offsets': kept,
-            'view': number('view', *VIEW_LIMITS, 'View width is 0.1 to 10 m'),
-            'behind': number('behind', -30, 30, 'The boom is at most 30 m from the antenna'),
-            'right': number('right', -30, 30, 'The boom is at most 30 m from the antenna')}
+            'view': number('view', *VIEW_LIMITS, 'Camera view width is 0.1 to 10 m'),
+            'behind': number('behind', -30, 30, 'Antenna distance: 30 m at most'),
+            'right': number('right', -30, 30, 'Antenna distance: 30 m at most')}
 
 
 class Place:
@@ -688,7 +687,7 @@ class MapStore:
             return {'maps': list(index['maps']), 'gone': list(index.get('gone', []))}
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             logger.error('maps.json could not be read: the maps are made again, without their names')
         return {'maps': [], 'gone': []}
 
@@ -699,7 +698,7 @@ class MapStore:
         for record in self._index['maps']:
             if record['id'] == map_id:
                 return record
-        raise MapError('This map is not here any more', 404)
+        raise MapError('Map not found', 404)
 
     # ---- which run is in which map ----
     def _take_in_new_runs(self):
@@ -708,8 +707,12 @@ class MapStore:
         fields = self.fields.list_boundaries()
         changed = False
         for path in run_folders(self.runs_folder):
-            if path.name not in known and self._assign(path, fields):
-                changed = True
+            if path.name in known:
+                continue
+            try:
+                changed |= self._assign(path, fields)
+            except Exception:              # the other runs still get their map
+                logger.exception(f'{path.name} could not be read')
         # A run often starts at the gate, and a boundary can be added later
         for record in self._index['maps']:
             if fields and not record.get('field') and record.get('box'):
@@ -832,7 +835,7 @@ class MapStore:
                 found.append(self.describe(record))
             except MapError:
                 continue                   # deleted meanwhile
-        return sorted(found, key=lambda m: m['started_at'] or m['date'], reverse=True)
+        return sorted(found, key=lambda m: (m['date'], m['started_at'] or ''), reverse=True)
 
     def details(self, map_id):
         with self._lock:
@@ -855,7 +858,7 @@ class MapStore:
         for key, longest in self.TEXTS.items():
             if key in values:
                 if not isinstance(values[key], (str, type(None))):
-                    raise MapError('Type a text')
+                    raise MapError('Enter text')
                 texts[key] = ' '.join((values[key] or '').split())[:longest] or None
         with self._lock:
             record = self._find(map_id)
@@ -904,7 +907,7 @@ class MapStore:
             record = self._find(map_id)
             paths = [self.runs_folder / run_id for run_id in record['runs']]
             if any(is_live(path, _run_info(path)) for path in paths):
-                raise MapError('This map is still being made. Stop detection first', 409)
+                raise MapError('Map in use. Stop detection first', 409)
             # Remembered, so the copy an OWL still holds does not bring it back
             self._index['gone'] = (self._index['gone'] + record['runs'])[-self.MAX_GONE:]
             self._index['maps'].remove(record)
@@ -945,7 +948,7 @@ class MapStore:
             if name == 'run':
                 try:
                     info = json.loads(data)
-                except ValueError:
+                except (ValueError, RecursionError):
                     return None
                 if not isinstance(info, dict):
                     return None

@@ -73,7 +73,7 @@ REASON_TEXT = {
     'fault:relay_stuck': 'Relay fault',
     'fault:ai_lost': 'AI fault',
     'fault:ai_unavailable': 'AI could not start',
-    'fault:ai_classes': 'Chosen classes are not in the model',
+    'fault:ai_classes': 'Chosen classes not in model',
     'setup_finished': 'Setup finished',
 }
 

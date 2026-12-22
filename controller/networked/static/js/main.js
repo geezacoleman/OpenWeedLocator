@@ -13,7 +13,7 @@
 //   8. modules/_lut_panel.js    - painted profiles
 //   9. modules/_video.js        - video modal, frame grab
 //  10. modules/_config_editor.js - per-OWL INI editor, library
-//  11. modules/_gps.js + _gps_map.js - Map
+//  11. modules/_gps.js - position for the Map tab
 //  12. modules/_actuation.js    - Spraying (speed-adaptive), sensitivity
 //  13. modules/_shell.js        - the redesigned screens and the OWL rail
 // ============================================
@@ -25,7 +25,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadConfigDefaults();
     updateAllSliders();
     initConfigEditor();
-    checkGPSAvailability();
     initGaugeArcs();
     initSprayLength();
     initNozzleOffset();

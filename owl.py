@@ -2744,9 +2744,7 @@ class Owl:
             what = 'crop classes' if algorithm == 'gog-hybrid' else 'classes'
             self._fault(
                 'ai_classes',
-                f"The model {self._model_label()} has none of the chosen {what} "
-                f"({', '.join(missing)}). Open AI models and choose from: "
-                f"{', '.join(detector.model.names.values())}",
+                f"Chosen {what} not in {self._model_label()}: {', '.join(missing)}. Open AI models.",
                 detection_possible=True, action='no_targets')
 
     def _model_label(self):

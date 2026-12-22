@@ -19,6 +19,8 @@ const Shell = (function () {
     let last = {};
     let streamOn = false;
     let aiPicked = null;          // local class selection while it is being sent
+    let aiPickedMap = null;
+    let mapClassTimer = null;
     let aiPickedAt = 0;
     let aiModelPendingUntil = 0;
     let blockedPick = null;       // AI or Hybrid tapped on a unit that can't run it
@@ -38,6 +40,7 @@ const Shell = (function () {
         settings = UI().initSettings($('view-settings'), onPanel);
         $('powerBtn').addEventListener('click', powerSheet);
         $('pauseBtn').addEventListener('click', togglePause);
+        OwlMaps.mount({ list: $('mapList'), panel: $('mapCard'), notices: $('mapMessages') }, { openBoom: () => openSettings('boom') });
 
         // Detect with: check what the OWL can run before asking it
         document.querySelectorAll('#pipeline-mode-selector .mode-btn').forEach((b) =>
@@ -72,6 +75,7 @@ const Shell = (function () {
     function onView(name) {
         livePop.close();
         if (name === 'data') loadSessions();
+        if (name === 'map') OwlMaps.show(); else OwlMaps.hide();
     }
 
     function onPanel(name) {
@@ -83,6 +87,7 @@ const Shell = (function () {
         if (name === 'maint' && typeof loadStorageData === 'function') loadStorageData();
         if (name === 'ai') renderAI(last);
         if (name === 'nozzles') nozzleTester.render();
+        if (name === 'boom') OwlMaps.boomPanel($('boomLayout'));
     }
 
     function openSettings(panel) {
@@ -212,7 +217,7 @@ const Shell = (function () {
         // Prime switches
         UI().setSwitch($('detectSwitch'), detecting && !blanket, { go: detecting && !blanket });
         $('sprayHint').innerHTML = detecting && !blanket
-            ? UI().joinSep([UI().MODE_LABELS[mode], typeof d.relay_num === 'number' ? d.relay_num + ' nozzles' : null])
+            ? UI().joinSep([UI().MODE_LABELS[mode], typeof d.relay_num === 'number' ? d.relay_num + (d.relay_num === 1 ? ' output' : ' outputs') : null])
             : UI().esc(blanket ? 'Off while all outputs are on' : mapping ? 'Map only is on' : 'Off');
         UI().setSwitch($('recordSwitch'), recording, { rec: true });
         renderRecordHint(d, recording);
@@ -225,6 +230,7 @@ const Shell = (function () {
         renderNotices(d);
         UI().renderMapCard({ card: $('mapOnlySwitch'), hint: $('mapOnlyHint'), notices: $('mapNotices'), stats: $('mapStats') },
             d.owl_running ? [d] : [], () => 'This OWL');
+        OwlMaps.position(d.gps_fix ? { latitude: d.gps_latitude, longitude: d.gps_longitude, speed_kmh: d.gps_speed_kmh, satellites: d.gps_satellites } : null);
         renderDetectNotice();
         renderTracking(d);
 
@@ -382,7 +388,7 @@ const Shell = (function () {
     function renderAI(d) {
         if (!d) return;
         const el = $('aiModels');
-        if (aiPicked && Date.now() - aiPickedAt > 6000) aiPicked = null;
+        if (Date.now() - aiPickedAt > 6000) aiPicked = aiPickedMap = null;
         const state = Object.assign({}, d);
         if (Date.now() < aiModelPendingUntil && Shell._pendingModel) state.current_model = Shell._pendingModel;
         UI().renderAIModels(el, state, {
@@ -395,13 +401,22 @@ const Shell = (function () {
                 renderAI(last);
                 sendClasses();
             },
+            toggleMapClass: async (name, all) => {
+                const list = await UI().chooseMapClass(d, aiPickedMap || d.map_classes, aiPicked || d.detect_classes, name, all);
+                if (!list) return;
+                aiPickedMap = list;
+                aiPickedAt = Date.now();
+                renderAI(last);
+                clearTimeout(mapClassTimer);
+                mapClassTimer = setTimeout(() => saveClasses('/api/ai/set_map_classes', list), 600);
+            },
             installAI: installAI,
             setupHailo: setupHailo,
             uploadModel: uploadModel,
             deleteModel: deleteModel,
             setRunOn: setRunOn,
             retryHailo: retryHailo,
-        }, { pickedClasses: aiPicked, update: d.software_update || lastUpdate });
+        }, { pickedClasses: aiPicked, pickedMap: aiPickedMap, update: d.software_update || lastUpdate });
     }
 
     // guardedFetch: Delete needs the device token, and a refusal (400) has to
@@ -488,15 +503,17 @@ const Shell = (function () {
     let classTimer = null;
     function sendClasses() {
         clearTimeout(classTimer);
-        classTimer = setTimeout(() => {
-            apiRequest('/api/ai/set_detect_classes', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ classes: aiPicked || [] }),
-            }).then((r) => r.json()).then((res) => {
-                if (!res.success) throw new Error(res.error || 'Could not save');
-                aiPickedAt = Date.now();
-            }).catch((e) => showNotification('AI models', e.message, 'error'));
-        }, 600);
+        classTimer = setTimeout(() => saveClasses('/api/ai/set_detect_classes', aiPicked || []), 600);
+    }
+
+    function saveClasses(url, list) {
+        apiRequest(url, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ classes: list }),
+        }).then((r) => r.json()).then((res) => {
+            if (!res.success) throw new Error(res.error || 'Could not save');
+            aiPickedAt = Date.now();
+        }).catch((e) => showNotification('AI models', e.message, 'error'));
     }
 
     function setModel(name) {

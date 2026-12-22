@@ -229,5 +229,5 @@ class TestBoundaryStore:
     @pytest.mark.parametrize('library,filename', [('ET', 'f.kml'), ('shapefile', 'f.zip')])
     def test_without_the_library_the_file_is_refused_in_words(self, monkeypatch, library, filename):
         monkeypatch.setattr(f'utils.field_boundaries.{library}', None)
-        with pytest.raises(ValueError, match='Update the OWL software'):
+        with pytest.raises(ValueError, match='Update OWL'):
             parse_boundary_upload(filename, b'<kml/>')

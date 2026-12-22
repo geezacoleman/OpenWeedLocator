@@ -41,9 +41,8 @@ LAYERS = ('cells', 'points', 'patches', 'track')
 MAX_CELLS = 50_000           # a larger map gets larger squares
 WGS84 = ('GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],'
          'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]')
-OUTPUTS_NOTE = ('"Outputs on" is where outputs were switched on. '
-                'It is not a measure of the amount applied.')
-NEEDS = 'Update the OWL software to make this file'
+OUTPUTS_NOTE = '"Outputs on" does not show the amount applied.'
+NEEDS = 'Update OWL to make this file'
 
 
 def file_name(record, fmt):
@@ -217,7 +216,7 @@ def write_shapefile(path, layers, wanted, record, summary, boundary):
         number = ('N', 14, 3)
         if 'cells' in wanted:
             columns = _dbf_names(layers.classes, {'DENSITY', 'WEEDS', 'SEEN_M2'})
-            notes += ['', 'density: weeds per square metre looked at (DENSITY), weeds, square metres looked at']
+            notes += ['', 'DENSITY: weeds per m², WEEDS: count, SEEN_M2: m² covered']
             notes += [f'{column}: {name}' for name, column in columns.items()]
             layer('density', shapefile.POLYGON,
                   [('DENSITY', *number), ('WEEDS', *number), ('SEEN_M2', *number)]
@@ -429,7 +428,7 @@ def write_pdf(path, layers, wanted, record, summary, boundary):
     area = summary['area_ha']
     boom = (record.get('layout') or {}).get('width')
     owls = [o['id'] for o in summary['owls']]
-    stats = [('Area covered', f'{area:.2f} ha' if area is not None else 'View width not set'),
+    stats = [('Area covered', f'{area:.2f} ha' if area is not None else 'Camera view not set'),
              ('Outputs on', f"{100 * summary['outputs_on_ha'] / area:.0f}% of area" if area else '--'),
              ('Time driving', _duration(summary['time_s'])),
              ('OWLs', str(len(owls)) + (f', {boom:g} m boom' if boom and len(owls) > 1 else ''))]
@@ -484,7 +483,7 @@ def write_pdf(path, layers, wanted, record, summary, boundary):
         text(f'and {len(counts) - 12} more', 9, colour=grey)
     lost = sum(c['no_position'] for c in counts)
     if lost:
-        text(f'{lost:,} weeds were counted without a GPS position and are not on the map.', 9, colour=grey, height=6)
+        text(f'{lost:,} weeds not mapped: no GPS position', 9, colour=grey, height=6)
     pdf.ln(3)
 
     for label, value in (('Product, entered by operator', record.get('product')),
@@ -495,7 +494,7 @@ def write_pdf(path, layers, wanted, record, summary, boundary):
     pdf.ln(2)
     pdf.set_font(family, '', 8)
     pdf.set_text_color(*grey)
-    pdf.multi_cell(0, 4, f'{ACCURACY} {OUTPUTS_NOTE}', new_x='LMARGIN', new_y='NEXT')
+    pdf.multi_cell(0, 4, f'{ACCURACY}. {OUTPUTS_NOTE}', new_x='LMARGIN', new_y='NEXT')
     text(_made_by(), 8, colour=grey, height=5)
     pdf.output(str(path))
 

@@ -46,9 +46,9 @@ class Exporter:
         """The finished file and its name, or (None, name) when it is still
         being made after `wait` seconds."""
         if fmt not in FORMATS:
-            raise MapError('Choose a kind of file')
+            raise MapError('Choose a file type')
         if fmt not in available():
-            raise MapError('Update the OWL software to make this file', 501)
+            raise MapError('Update OWL to make this file', 501)
         record = self._store.details(map_id)
         record['day'] = record['date']
         name = file_name(record, fmt)
@@ -70,7 +70,7 @@ class Exporter:
                 self._making = None
         if not path.exists():
             self._logger.error(f'Map file could not be made: {(error or "").strip()[-500:]}')
-            raise MapError('The file could not be made. Try again', 500)
+            raise MapError('File not made. Try again', 500)
         return path, name
 
     def _start(self, path, map_id, fmt, layers, classes):
@@ -82,13 +82,13 @@ class Exporter:
             elif process.poll() is None:
                 if making == path:
                     return process
-                raise MapError('Another file is being made. Try again in a minute', 409)
+                raise MapError('Another file is being made. Try again soon', 409)
             self._making = None
         if path.exists():
             path.touch()
             return None
         if self._store.storage()['full']:
-            raise MapError('Storage is full. Delete some recordings or maps', 507)
+            raise MapError('Storage full. Delete recordings or maps', 507)
         self._folder.mkdir(parents=True, exist_ok=True)
         old = sorted(self._folder.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
         for each in old[self.KEEP - 1:]:
@@ -126,11 +126,13 @@ def _box():
     return values or None
 
 
-def create_map_blueprint(store, config_path, guard=None, owls=None, saved=None, logger=None):
+def create_map_blueprint(store, config_path, guard, owls=None, saved=None, address=None,
+                         logger=None):
     """config_path(): the CONTROLLER.ini the boom layout is kept in. guard():
-    an error response, or None, before anything is deleted or replaced. owls(): the ids
-    of a rig's OWLs; without it this is a standalone OWL. saved(layout):
-    called with a new layout."""
+    an error response, or None, before anything is deleted or replaced; None
+    where the dashboard has no token to check. owls(): the ids of a rig's
+    OWLs; without it this is a standalone OWL. saved(layout): called with a
+    new layout. address(): how a phone reaches this unit, or None."""
     log = logger or logging.getLogger(__name__)
     exporter = Exporter(store, log)
     bp = Blueprint('maps', __name__)
@@ -232,7 +234,7 @@ def create_map_blueprint(store, config_path, guard=None, owls=None, saved=None, 
         elif layer == 'field':
             answer.update(rings=store.boundary(details['field']))
         else:
-            raise MapError('There is no such layer')
+            raise MapError('Unknown layer')
         return jsonify(answer)
 
     @bp.route('/api/maps/<map_id>/export')
@@ -249,8 +251,10 @@ def create_map_blueprint(store, config_path, guard=None, owls=None, saved=None, 
             return jsonify({'success': True, 'ready': False}), 202
         if prepare:
             query = '&'.join(part for part in request.query_string.decode().split('&') if part != 'prepare=1')
+            url = f'/api/maps/{map_id}/export?{query}'
+            host = address() if address else None
             return jsonify({'success': True, 'ready': True, 'filename': name, 'bytes': path.stat().st_size,
-                            'url': f'/api/maps/{map_id}/export?{query}'})
+                            'url': url, 'phone': f'https://{host}{url}' if host else None})
         return send_file(path, as_attachment=True, download_name=name)
 
     # ---- field boundaries ----
@@ -283,7 +287,7 @@ def create_map_blueprint(store, config_path, guard=None, owls=None, saved=None, 
         if denied is not None:
             return denied
         if not store.fields.delete(name):
-            raise MapError('This field is not here any more', 404)
+            raise MapError('Field not found', 404)
         return jsonify({'success': True})
 
     # ---- the boom ----
@@ -308,7 +312,7 @@ def create_map_blueprint(store, config_path, guard=None, owls=None, saved=None, 
                 write_ini_section(config_path(), section, values)
         except OSError as e:
             log.error(f'Boom layout not saved: {e}')
-            raise MapError('Could not save the settings', 500)
+            raise MapError('Settings not saved', 500)
         if data.get('maps') == 'all':
             store.use_layout(layout)
         if saved:

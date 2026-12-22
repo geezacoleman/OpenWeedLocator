@@ -325,7 +325,7 @@
     }
 
     // Renders the whole AI models page for ONE OWL into `el`.
-    // handlers: {setModel(name), toggleClass(name, all), installAI(), setupHailo(),
+    // handlers: {setModel(name), toggleClass(name, all), toggleMapClass(name, all), installAI(), setupHailo(),
     //            uploadModel(file), deleteModel(name), setRunOn(name, value), retryHailo()}
     function renderAIModels(el, state, handlers, opts) {
         const s = state || {};
@@ -387,17 +387,22 @@
         const names = Object.keys(classes).map((k) => classes[k]);
         const chosen = o.pickedClasses || s.detect_classes || [];
         const picked = knownClasses(chosen, names);
-        let cls = '<span class="ou-list-head">Targets</span><div class="ou-list"><div class="ou-classes">';
+        const hybrid = s.algorithm === 'gog-hybrid';
+        const mapped = mappedClasses(s, o.pickedMap || s.map_classes, chosen, names);
+        const canChooseMap = Array.isArray(s.map_classes) && !!h.toggleMapClass;
+        let cls = '<span class="ou-list-head">Classes</span><div class="ou-list">';
         if (!names.length) {
-            cls += '<span class="ou-hint">Load a model to see what it can find.</span>';
+            cls += '<div class="ou-classes"><span class="ou-hint">No model loaded</span></div></div>';
         } else {
-            names.forEach((n) => {
-                const on = !chosen.length || picked.indexOf(n) !== -1;
-                cls += '<button type="button" class="ou-cls' + (on ? ' on' : '') + '" data-cls="' + esc(n) + '"><i></i>' + esc(n) + '</button>';
-            });
+            const sw = (attr, n, on, label, off) => '<button type="button" class="ou-clsw' + (on ? ' on' : '') + '" ' + attr + '="' + esc(n) +
+                '" aria-pressed="' + on + '" aria-label="' + esc(label + ' ' + n) + '"' + (off ? ' disabled' : '') + '><span class="ou-sw' + (on ? ' on' : '') + '"></span></button>';
+            const act = hybrid ? 'Crop' : 'Act on';
+            cls += '<div class="ou-ctab"><div class="head"><span></span><span>' + act + '</span><span>Map</span></div>' + names.map((n) =>
+                '<div><span class="name">' + esc(n) + '</span>' + sw('data-cls', n, !chosen.length || picked.indexOf(n) !== -1, act) +
+                sw('data-mapcls', n, mapped.indexOf(n) !== -1, 'Map', !canChooseMap) + '</div>').join('') + '</div></div>';
+            const hint = canChooseMap ? o.mapScope : 'Update this OWL to choose map classes';
+            if (hint) cls += '<p class="ou-hint">' + hint + '</p>';
         }
-        cls += '</div></div>';
-        if (names.length) cls += '<p class="ou-hint">' + (chosen.length ? picked.length + ' of ' + names.length + ' classes targeted.' : 'All classes are targeted.') + '</p>';
 
         // Models list
         const rows = modelRows(s);
@@ -449,6 +454,7 @@
         el.querySelectorAll('[data-cls]').forEach((b) => b.addEventListener('click', () => {
             if (h.toggleClass) h.toggleClass(b.dataset.cls, names);
         }));
+        el.querySelectorAll('[data-mapcls]').forEach((b) => b.addEventListener('click', () => h.toggleMapClass(b.dataset.mapcls, names)));
         const install = el.querySelector('[data-ai="install"]');
         if (install) install.addEventListener('click', () => h.installAI());
         const setup = el.querySelector('[data-ai="setup"]');
@@ -480,6 +486,28 @@
         return next;
     }
 
+    // The classes of this model that go on the map. None chosen: the ones it
+    // acts on, or in Hybrid only the weeds colour detection finds.
+    function mappedClasses(state, picked, acted, all) {
+        if (picked && picked.length) return knownClasses(picked, all);
+        if ((state || {}).algorithm === 'gog-hybrid') return [];
+        return acted && acted.length ? knownClasses(acted, all) : all.slice();
+    }
+
+    // The Map list after one switch. It is the rig's, so names only another
+    // OWL's model has stay on it. Resolves to null to leave things as they are.
+    async function chooseMapClass(state, picked, acted, name, all) {
+        const now = mappedClasses(state, picked, acted, all);
+        const here = now.indexOf(name) === -1 ? now.concat(name) : now.filter((n) => n !== name);
+        const known = all.map((n) => n.toLowerCase());
+        const next = here.concat((picked || []).filter((n) => known.indexOf(String(n).trim().toLowerCase()) === -1));
+        if (!next.length && state.algorithm !== 'gog-hybrid') {
+            const ok = await confirmSheet({ title: 'No classes to map', body: 'Map the classes it acts on instead?', ok: 'Map those', cancel: 'Go back' });
+            if (!ok) return null;
+        }
+        return next;
+    }
+
     // toggleClass, asking first when it would turn the last class off.
     // Resolves to the new list, or null to leave things as they are.
     async function chooseClass(picked, name, all, algorithm) {
@@ -488,8 +516,8 @@
             const ok = await confirmSheet({
                 title: 'No classes selected',
                 body: algorithm === 'gog-hybrid'
-                    ? 'The OWL will treat everything the model finds as crop.'
-                    : 'The OWL will act on everything it detects, crop included.',
+                    ? 'All detections will count as crop.'
+                    : 'OWL will act on everything, crop included.',
                 ok: algorithm === 'gog-hybrid' ? 'Treat all as crop' : 'Act on everything',
                 okClass: algorithm === 'gog-hybrid' ? 'navy' : 'stop', cancel: 'Go back',
             });
@@ -722,7 +750,7 @@
         firstboot: 'Finish setup in the OWL app to use detection.',
         setup_finished: 'Setup finished. Detection is off.',
         link_lost: 'All outputs on stopped: lost contact with the controller.',
-        switch_on: 'Map only stopped: the cab switch is on.',
+        switch_on: 'Map only stopped: cab switch on.',
     };
     function sprayNotice(d) {
         const spray = d && d.spray;
@@ -752,24 +780,24 @@
             if (same) same.from.push(o);
             else said.push({ kind: kind, bold: bold, rest: rest, from: [o] });
         };
-        owls.filter(isMapping).forEach((o) => say(o, 'info', 'Map only is on.', 'All outputs are off.'));
+        // The Map tab's card says so already, unless it is only some of them
+        if (!full || !owls.every(isMapping)) owls.filter(isMapping).forEach((o) => say(o, 'info', 'Map only is on.', 'Outputs are off.'));
         owls.forEach((o) => {
             const spray = o.spray || {};
             const log = o.mapping || {};
             if (spray.map_ended_by_switch && (spray.request === 'spot' || spray.request === 'blanket')) {
-                say(o, 'warn', 'Map only has ended: the cab switch was turned on.',
-                    spray.request === 'spot' ? 'Outputs switch on for weeds.' : 'All outputs are on.');
+                say(o, 'warn', 'Map only ended: cab switch on.',
+                    spray.request === 'spot' ? 'Outputs will switch on.' : 'All outputs are on.');
             }
             if (spray.refusal && spray.refusal.request === 'map') {
                 say(o, 'warn', 'Map only did not start.', spray.refusal.reason_text + '.');
             }
             if (log.on && log.error) say(o, 'bad', log.error, '');
             if (log.on && log.position === false && (full || isMapping(o))) {
-                say(o, 'warn', 'No GPS position.', log.no_position
-                    ? 'Weeds are being counted but not placed on the map.' : 'Nothing is placed on the map.');
+                say(o, 'warn', 'No GPS position.', 'Nothing is mapped.');
             }
             if (full && log.on && log.capped) {
-                say(o, 'info', 'Very many weeds.', 'The common ones are now counted for each metre, not kept one by one.');
+                say(o, 'info', 'Very many weeds.', 'Common ones show as density only.');
             }
             if (full && !canMap(o) && owls.some(isMapping)) {
                 say(o, 'warn', 'Update this OWL to use Map only.', 'Its detection is off.');
@@ -787,13 +815,13 @@
         setSwitch(el.card, on, { go: on });
         el.card.disabled = !able.length;
         el.hint.textContent = !owls.length ? 'No OWL connected'
-            : !able.length ? 'Update the OWL to use Map only'
+            : !able.length ? 'Update OWL to use Map only'
             : on && mapping < owls.length ? 'On for ' + mapping + ' of ' + owls.length + ' OWLs'
-            : on ? 'Mapping. All outputs are off' : 'Maps weeds, all outputs off';
+            : on ? 'Mapping, outputs off' : 'Maps weeds, outputs off';
         const html = mapNotices(owls, name, true).slice(0, 4).join('');
         if (el.notices.dataset.html !== html) { el.notices.dataset.html = html; el.notices.innerHTML = html; }
         const logs = able.map((o) => o.mapping).filter((m) => m.on);
-        const sum = (key) => logs.length ? logs.reduce((n, m) => n + (m[key] || 0), 0).toLocaleString() : null;
+        const sum = (key) => logs.length ? logs.reduce((n, m) => n + (m[key] || 0), 0).toLocaleString('en') : null;
         statCells(el.stats, [
             { label: 'On the map', value: sum('placed') },
             { label: 'No position', value: sum('no_position') },
@@ -1068,7 +1096,7 @@
             const mapping = busy.filter((w) => w.mapping);
             let html = '';
             if (mapping.length) {
-                html += notice('warn', '<b>Map only is on.</b> Turn it off to test the outputs or hold them on. ' +
+                html += notice('warn', '<b>Map only is on.</b> ' +
                     '<button type="button" class="lnk" data-act="stop">Turn Map only off ›</button>');
             } else if (busy.length) {
                 html += notice('warn', '<b>' + esc(busy.length === owls.length ? 'Detection is on.' : busy.map((w) => w.name).join(', ') + ' detecting.') +
@@ -1148,7 +1176,7 @@
         fmtGB: fmtGB, fmtBytes: fmtBytes, relTime: relTime, sessionWhen: sessionWhen,
         MODE_LABELS: MODE_LABELS, algoMode: algoMode,
         canRunAI: canRunAI, aiReported: aiReported, isHailo: isHailo, aiRunBadge: aiRunBadge, aiSummary: aiSummary, aiNotice: aiNotice, CHIP_NAMES: CHIP_NAMES,
-        modelRows: modelRows, renderAIModels: renderAIModels, toggleClass: toggleClass, chooseClass: chooseClass,
+        modelRows: modelRows, renderAIModels: renderAIModels, toggleClass: toggleClass, chooseClass: chooseClass, chooseMapClass: chooseMapClass,
         confirm: confirmSheet, choose: choiceSheet, prompt: promptSheet,
         askNozzleDistance: askNozzleDistance,
         guardedFetch: guardedFetch, hold: hold, sprayNotice: sprayNotice, isMapping: isMapping, canMap: canMap, mapNotices: mapNotices, renderMapCard: renderMapCard, stepper: stepper, repeatPress: repeatPress, typeNumber: typeNumber,

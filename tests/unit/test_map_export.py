@@ -148,7 +148,7 @@ def test_without_the_libraries_the_rest_still_works(store, tmp_path, monkeypatch
     monkeypatch.setattr(map_export, 'shapefile', None)
     monkeypatch.setattr(map_export, 'FPDF', None)
     assert available() == ['geojson', 'kmz', 'csv']
-    with pytest.raises(ValueError, match='Update the OWL software'):
+    with pytest.raises(ValueError, match='Update OWL'):
         make(store, 'shp', tmp_path)
 
 

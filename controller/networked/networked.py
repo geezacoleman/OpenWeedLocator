@@ -1948,9 +1948,16 @@ def _build_support_bundle(app_report):
 app.register_blueprint(support_bundle.create_support_blueprint(
     build=_build_support_bundle, logger=logger))
 
+
+def _rig_address():
+    ip = controller.config.get('Network', 'static_ip', fallback='').strip()
+    return None if ip in ('', 'localhost', '127.0.0.1') else ip
+
+
 if controller.maps:
     app.register_blueprint(create_map_blueprint(
-        controller.maps, lambda: home_dir('demo', 'CONTROLLER.ini') if DEMO else controller.config_file, saved=controller.use_map_layout,
+        controller.maps, lambda: home_dir('demo', 'CONTROLLER.ini') if DEMO else controller.config_file,
+        guard=None, saved=controller.use_map_layout, address=_rig_address,
         owls=lambda: [owl for owl in list(controller.owls_state) if owl != CONTROLLER_DEVICE_ID], logger=logger))
 
 # The AI assistant and the widgets it makes are off unless the owner switched

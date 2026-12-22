@@ -48,7 +48,7 @@ def test_none_of_the_classes_in_the_model_is_a_fault_until_one_is_chosen(rig, mo
     r.wait_for(lambda: r.owl.dash.state['fault'], 'the fault on the dashboard')
     shown = r.owl.dash.state['fault']
     assert shown['action'] == 'nozzles_off'
-    for said in ('weeds', 'ryegrass', 'Open AI models', 'weed, crop'):
+    for said in ('weeds', 'ryegrass', 'Open AI models'):
         assert said in shown['message']
 
     mark = r.mark()

@@ -568,7 +568,7 @@ function setMapOnly(on) {
         })
         .then(why => {
             if (why) showNotification('Map only did not start', why, 'warning');
-            else showNotification('Map only', on ? 'Mapping. All outputs are off' : 'Map only is off', 'success');
+            else showNotification('Map only', on ? 'Mapping, outputs off' : 'Map only is off', 'success');
             updateSystemStats();
         })
         .catch(error => {

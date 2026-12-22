@@ -40,7 +40,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'controller' / 'networked'))
 sys.path.insert(0, str(REPO / 'tests' / 'e2e'))
 
-from redesign_checks import CHECK_JS, INSIDE_JS, fake_frame_jpeg  # noqa: E402
+from redesign_checks import CHECK_JS, INSIDE_JS, add_map_runs, check_maps, fake_frame_jpeg  # noqa: E402
 
 HOST = '127.0.0.1'
 PORT = 8772
@@ -48,7 +48,7 @@ BASE_URL = f'http://{HOST}:{PORT}'
 SHOTS = os.environ.get('OWL_E2E_SHOTS')
 SENT = []
 VIEWPORTS = ((1024, 600, '7in'), (1280, 720, 'td2'), (1280, 800, 'hmi'))
-PANELS = ('colour', 'ai', 'camera', 'collection', 'profiles', 'spraying', 'nozzles', 'noktura', 'maint', 'assistant')
+PANELS = ('colour', 'ai', 'camera', 'collection', 'profiles', 'spraying', 'nozzles', 'boom', 'noktura', 'maint', 'assistant')
 STATES = {}
 CTRL = {}
 
@@ -66,7 +66,7 @@ def owl(device_id, **extra):
         'git_branch': 'hardening-3.22', 'capture': {'saved_count': 412},
         'ai': {'cpu': {'installed': True}, 'hailo': {'present': True, 'chip': 'hailo8', 'runtime': True},
                'accelerator': 'hailo8'},
-        'model_classes': {'0': 'ryegrass', '1': 'wild radish', '2': 'wheat'}, 'detect_classes': ['ryegrass'],
+        'model_classes': {'0': 'ryegrass', '1': 'wild radish', '2': 'wheat'}, 'detect_classes': ['ryegrass'], 'map_classes': [],
         'relay_num': 10, 'nozzle_test': [],
         'track_params': {'track_high_thresh': 0.2, 'track_buffer': 60, 'match_thresh': 0.8, 'detection_persist_frames': 10},
     }
@@ -186,12 +186,11 @@ def check_map_only(browser, problems):
             problems.append(f'{name}: Map only sent {SENT}')
         for oid in ('owl-1', 'owl-2'):
             report(oid, 'map')
-        expect('Mapping. All outputs are off', '#mapOnlyHint')
+        expect('Mapping, outputs off', '#mapOnlyHint')
         expect('Mapping only', '#stateText')
         expect('1,200', '#mapStats')
-        expect('Map only is on. All outputs are off.', '#mapNotices')
-        if page.inner_text('#mapNotices').count('Map only is on') != 1:
-            problems.append(f'{name}: Map only is said once for each OWL')
+        if 'Map only is on' in page.inner_text('#mapNotices'):
+            problems.append(f'{name}: the notice repeats the card')
         shot(page, f'map_only_{name}')
         check_screen(page, f'{name} map only', problems)
         report('owl-2', 'map', position=False)
@@ -199,14 +198,16 @@ def check_map_only(browser, problems):
         # One OWL's spray switch was turned on
         report('owl-2', 'spot')
         STATES['owl-2']['spray']['map_ended_by_switch'] = True
-        expect('owl-2: Map only has ended: the cab switch was turned on.', '#mapNotices')
+        expect('owl-2: Map only ended: cab switch on.', '#mapNotices')
         expect('owl-1: Map only is on.', '#mapNotices')
         expect('On for 1 of 2 OWLs', '#mapOnlyHint')
         shot(page, f'map_one_ended_{name}')
         report('owl-2', 'map')
         page.click('#mainNav [data-view="field"]')
         page.click('#view-field [data-owl="all"]')
-        expect('Map only is on. All outputs are off.', '#fieldNotices')
+        expect('Map only is on. Outputs are off.', '#fieldNotices')
+        if page.inner_text('#fieldNotices').count('Map only is on') != 1:
+            problems.append(f'{name}: Map only is said once for each OWL')
         shot(page, f'map_dashboard_{name}')
         STATES['owl-2'].pop('mapping')
         STATES['owl-2'].pop('spray')
@@ -362,6 +363,12 @@ def run_checks():
                 sent = [s for s in SENT if s[1] == 'set_detect_classes']
                 if sent != ([] if answer == 'no' else [('owl-1', 'set_detect_classes', [])]):
                     problems.append(f'{name}: last class off, answered {answer}, sent {sent}')
+            # The Map list is the rig's, and starts from what this OWL acts on (every class now)
+            page.click('#panel-ai [data-mapcls="wheat"]')
+            page.wait_for_timeout(900)
+            sent = [s for s in SENT if s[1] == 'set_map_classes']
+            if sent != [('all', 'set_map_classes', ['ryegrass', 'wild radish'])]:
+                problems.append(f'{name}: taking wheat off the map sent {sent}')
             page.click('#view-settings [data-rail] [data-owl="all"]')
 
             if errors:
@@ -406,6 +413,8 @@ def run_checks():
         except Exception as e:
             problems.append(f'nozzle distance pop-up: {e}')
         check_map_only(browser, problems)
+        add_map_runs(CTRL['ctrl'].maps.runs_folder)
+        check_maps(browser, BASE_URL + '/', 'networked', (*VIEWPORTS, (390, 844, 'phone')), problems, shot, rig=True)
         browser.close()
 
     if problems:

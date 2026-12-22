@@ -454,13 +454,13 @@ class Stretch(threading.Thread):
             self._give_up(e)
         except Exception:
             logger.exception('Detection log stopped')
-            self.totals.error = 'The map is not being saved. Check the OWL logs.'
+            self.totals.error = 'Map not saving. Check the OWL logs.'
         if self._dropped:
             logger.warning(f'Detection log fell behind: {self._dropped} records dropped')
 
     def _give_up(self, error):
         logger.warning(f'Detection run is not being saved: {error}')
-        self.totals.error = 'The map is not being saved. The OWL storage is full or not working.'
+        self.totals.error = 'Map not saving. Check OWL storage.'
         if self._storage:
             self._storage.abandon()
         self._storage = None
@@ -759,7 +759,7 @@ def read_run(path):
         with open(path / 'run.json', encoding='utf-8') as f:
             info = json.load(f)
         return info if isinstance(info, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -776,7 +776,7 @@ def _whole_lines(path):
         for line in f:
             try:
                 yield json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
 
 

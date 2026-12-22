@@ -27,6 +27,7 @@
 @import '../../../shared/css/_agent.css';
 
 @import '../../../shared/css/owl_ui.css';
+@import '../../../shared/css/_maps.css';
 
 @import 'components/_storage.css';
 @import 'components/_notifications.css';

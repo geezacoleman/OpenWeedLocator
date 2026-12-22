@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 M_PER_DEG_LAT = 111320.0
 MAX_UNPACKED = 50 * 1024 * 1024     # a zip that unpacks to more than this is refused
-NOT_WGS84 = 'Save the file as WGS84 (latitude and longitude) and try again'
+NOT_WGS84 = 'Export it as WGS84 and try again'
 
 
 class BoundaryError(ValueError):
@@ -178,7 +178,7 @@ def parse_geojson_boundaries(text, default_name):
 def parse_kml_boundaries(text, default_name):
     """Parse KML Placemark polygons into boundaries (outer rings only)."""
     if ET is None:
-        raise BoundaryError('Update the OWL software to use KML files')
+        raise BoundaryError('Update OWL to use KML files')
     try:
         root = ET.fromstring(text)
     except (ET.ParseError, DefusedXmlException):
@@ -221,7 +221,7 @@ def parse_kml_boundaries(text, default_name):
 def parse_shapefile_zip_boundaries(data, default_name):
     """Parse a zipped ESRI shapefile (WGS84 only) into boundaries."""
     if shapefile is None:
-        raise BoundaryError('Update the OWL software to use shapefiles')
+        raise BoundaryError('Update OWL to use shapefiles')
 
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))

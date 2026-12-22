@@ -371,7 +371,7 @@ def test_origin_and_axes():
     '{"t": "2026-12-22T01:00:02.000Z", "lat": NaN, "lon": 1e999}',
     '{"t": "2026-12-22T01:00:02.000Z", "lat": 900, "lon": 151.0, "hd": [1], "n": {"ryegrass": "many"}}',
     '{"t": 5, "lat": -33.0, "lon": 151.0, "n": [1, 2], "s": 4, "cls": {"a": 1}, "x": "left", "conf": {}, "w": 1e300}',
-    '[1, 2]', 'null', '{"lat": {"a": 1}}'])
+    '[1, 2]', 'null', '{"lat": {"a": 1}}', pytest.param('{"lat": ' + '[' * 100_000, id='deep')])
 def test_a_line_that_cannot_be_true_does_not_take_the_map_with_it(store, line):
     path = write_run(store.runs_folder, weeds=[(10, 0)])
     for name in FILES:
@@ -408,3 +408,10 @@ def test_one_run_that_cannot_be_read_leaves_the_others(store, monkeypatch):
     monkeypatch.setattr(detection_map.RunMap, 'refresh', refresh)
     found, = store.maps()
     assert [o['id'] for o in found['owls']] == ['owl-1']
+
+
+def test_a_run_that_cannot_be_placed_leaves_the_others(store, monkeypatch):
+    write_run(store.runs_folder, weeds=[(10, 0)])
+    bad = write_run(store.runs_folder, owl='owl-2', number=1)
+    (bad / 'run.json').write_text('{"day": ' + '[' * 100_000)
+    assert [o['id'] for o in store.maps()[0]['owls']] == ['owl-1']

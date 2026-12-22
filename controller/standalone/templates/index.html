@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>OWL Controller</title>
+    <link rel="stylesheet" href="/shared/lib/leaflet/leaflet.css">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link rel="stylesheet" href="/shared/css/numpad.css">
     <link rel="stylesheet" href="/shared/css/_geometry.css">
@@ -24,6 +25,8 @@
     <script src="/shared/js/collect_i18n.js" defer></script>
     <script src="/shared/js/collect_form.js" defer></script>
     <script src="/shared/js/owl_ui.js" defer></script>
+    <script src="/shared/lib/leaflet/leaflet.js" defer></script>
+    <script src="/shared/js/owl_maps.js" defer></script>
 
     <!-- App-specific JS modules -->
     <script src="{{ url_for('static', filename='js/modules/_core.js') }}" defer></script>
@@ -144,13 +147,16 @@
     <section class="ou-view ou-body ou-map" id="view-map">
         <div class="ou-col">
             <button type="button" class="ou-card ou-prime is-big" id="mapOnlySwitch" aria-pressed="false">
-                <span class="txt"><span class="ttl">Map only</span><span class="hint" id="mapOnlyHint">Maps weeds, all outputs off</span></span>
+                <span class="txt"><span class="ttl">Map only</span><span class="hint" id="mapOnlyHint">Maps weeds, outputs off</span></span>
                 <span class="ou-sw"></span>
             </button>
             <div class="ou-notices" id="mapNotices"></div>
+            <div class="ou-notices" id="mapMessages"></div>
             <div class="ou-stats" id="mapStats"></div>
-            <p class="ou-hint">Weeds are logged for the map while Detection is on too.</p>
+            <span class="ou-list-head">Maps</span>
+            <div class="om-list" id="mapList"></div>
         </div>
+        <div class="ou-card om-card" id="mapCard"></div>
     </section>
 
     <!-- ============ DATA ============ -->
@@ -184,6 +190,7 @@
             <button type="button" data-panel="collection" aria-selected="false"><span data-icon="rec"></span><span class="t">Data collection</span></button>
             <button type="button" data-panel="profiles" aria-selected="false"><span data-icon="file"></span><span class="t">Profiles</span></button>
             <button type="button" data-panel="nozzles" aria-selected="false"><span data-icon="nozzle"></span><span class="t">Test outputs</span></button>
+            <button type="button" data-panel="boom" aria-selected="false"><span data-icon="map"></span><span class="t">Map setup</span></button>
             <button type="button" data-panel="noktura" aria-selected="false"><span data-icon="cloud"></span><span class="t">Noktura</span></button>
             <button type="button" data-panel="maint" aria-selected="false"><span data-icon="tool"></span><span class="t">Maintenance</span></button>
             <button type="button" data-panel="assistant" aria-selected="false"><span data-icon="chat"></span><span class="t">Assistant</span></button>
@@ -347,6 +354,12 @@
                 <div class="ou-kstep" id="sprayLength"></div>
                 <p class="ou-why" hidden></p></div>
             <div class="ou-stats" id="timingStats"></div>
+        </div>
+
+        <!-- Map setup: where the camera is, for the maps -->
+        <div class="ou-panel" id="panel-boom">
+            <div class="ou-panel-head"><h2>Map setup</h2></div>
+            <div class="ou-stack" id="boomLayout" style="gap:16px"></div>
         </div>
 
         <!-- Noktura -->

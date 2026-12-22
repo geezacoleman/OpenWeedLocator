@@ -3,6 +3,7 @@
 import io
 import json
 import time
+from pathlib import Path
 
 import pytest
 from flask import Flask, jsonify
@@ -14,7 +15,7 @@ from utils.map_routes import create_map_blueprint
 
 
 class Unit:
-    def __init__(self, tmp_path, rig=True):
+    def __init__(self, tmp_path, rig=True, address=None):
         self.ini = tmp_path / 'CONTROLLER.ini'
         self.ini.write_text('# the rig\n[GPS]\nboom_width = 9\n\n[Boom]\n# left to right\nview_width = 1\n')
         self.store = MapStore(tmp_path / 'maps', layout=lambda: read_layout(self.ini))
@@ -24,7 +25,7 @@ class Unit:
         app = Flask(__name__)
         self.blueprint = create_map_blueprint(
             self.store, lambda: self.ini, guard=lambda: (jsonify({'error': 'token'}), 403) if self.refuse else None,
-            owls=(lambda: ['owl-2', 'owl-1']) if rig else None, saved=self.saved.append)
+            owls=(lambda: ['owl-2', 'owl-1']) if rig else None, saved=self.saved.append, address=address)
         app.register_blueprint(self.blueprint)
         self.client = app.test_client()
 
@@ -238,3 +239,28 @@ def test_a_standalone_owl_has_no_order(tmp_path):
     unit.client.post('/api/maps/boom', json={'view': 0.9, 'right': -0.5})
     text = unit.ini.read_text()
     assert 'order' not in text and 'boom_width = 9' in text and 'right = -0.5' in text
+
+
+def test_a_file_made_on_the_controllers_screen_can_go_to_a_phone(tmp_path):
+    unit = Unit(tmp_path, address=lambda: '192.168.1.2')
+    write_run(unit.runs, weeds=[(10, 0)])
+    file = unit.get(f'/api/maps/{unit.id}/export?format=csv&class=ryegrass&prepare=1')
+    assert file['phone'] == 'https://192.168.1.2' + file['url']
+    assert unit.client.get(file['url']).status_code == 200
+
+
+def test_an_address_nobody_can_reach_is_not_offered(tmp_path):
+    unit = Unit(tmp_path, address=lambda: None)
+    write_run(unit.runs, weeds=[(10, 0)])
+    assert unit.get(f'/api/maps/{unit.id}/export?format=csv&prepare=1')['phone'] is None
+
+
+def test_both_dashboards_load_the_map_from_the_shared_folder():
+    root = Path(__file__).resolve().parents[2] / 'controller'
+    for page in ('networked/templates/index.html', 'standalone/templates/index.html', 'networked/templates/collect.html'):
+        text = (root / page).read_text(encoding='utf-8')
+        for link in ('/shared/lib/leaflet/leaflet.css', '/shared/lib/leaflet/leaflet.js', '/shared/js/owl_maps.js'):
+            if link.endswith('owl_maps.js') and 'collect' in page:
+                continue
+            assert link in text, (page, link)
+            assert (root / link.lstrip('/')).is_file()

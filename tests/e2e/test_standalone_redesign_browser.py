@@ -41,7 +41,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'controller' / 'standalone'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from redesign_checks import CHECK_JS, INSIDE_JS, fake_frame_jpeg  # noqa: E402
+from redesign_checks import CHECK_JS, INSIDE_JS, add_map_runs, check_maps, fake_frame_jpeg  # noqa: E402
 
 HOST = '127.0.0.1'
 PORT = 8771
@@ -72,7 +72,7 @@ STATE = {
 FAKE = {}
 TMP = Path(tempfile.mkdtemp(prefix='owl_e2e_'))
 VIEWPORTS = ((1024, 600, '7in'), (1280, 720, 'td2'), (1280, 800, 'hmi'))
-PANELS = ('colour', 'ai', 'camera', 'collection', 'profiles', 'nozzles', 'noktura', 'maint', 'assistant')
+PANELS = ('colour', 'ai', 'camera', 'collection', 'profiles', 'nozzles', 'boom', 'noktura', 'maint', 'assistant')
 
 def build_app():
     import logging
@@ -320,7 +320,7 @@ def check_map_only(browser, problems):
         check_screen(page, f'{name} map', problems, kiosk=width > 800)
         presses.clear()
         page.click('#mapOnlySwitch')
-        expect('Mapping. All outputs are off', 'the button', '#mapOnlyHint')
+        expect('Mapping, outputs off', 'the button', '#mapOnlyHint')
         expect('Mapping only', 'the top bar', '#stateText')
         expect('1,204', 'the count', '#mapStats')
         if presses != [True]:
@@ -328,12 +328,12 @@ def check_map_only(browser, problems):
         shot(page, f'map_on_{name}')
         check_screen(page, f'{name} map on', problems, kiosk=width > 800)
         page.click('#mainNav [data-view="field"]')
-        expect('Map only is on. All outputs are off.', 'the Dashboard', '#fieldNotices')
+        expect('Map only is on. Outputs are off.', 'the Dashboard', '#fieldNotices')
         if page.get_attribute('#detectSwitch', 'aria-pressed') != 'false':
             problems.append(f'{name}: Detection shows on during Map only')
 
         STATE['mapping'] = dict(STATE['mapping'], position=False, no_position=9)
-        expect('Weeds are being counted but not placed on the map.', 'the Dashboard', '#fieldNotices')
+        expect('No GPS position. Nothing is mapped.', 'the Dashboard', '#fieldNotices')
         STATE['fault'] = {'code': 'camera_lost', 'message': 'No frame from camera', 'action': 'blanket'}
         expect('No frame from camera. All outputs are off.', 'the Dashboard', '#fieldNotices')
         if 'All outputs on' in page.inner_text('#fieldNotices'):
@@ -356,7 +356,7 @@ def check_map_only(browser, problems):
         page.wait_for_function("document.getElementById('stateText').textContent !== 'Connecting'")
         STATE.update(detection_enable=True, detection_mode=0, spray=dict(
             off, request='spot', effective='spot', map_ended_by_switch=True))
-        expect('Map only has ended: the cab switch was turned on.', 'the Dashboard', '#fieldNotices')
+        expect('Map only ended: cab switch on.', 'the Dashboard', '#fieldNotices')
         shot(page, f'map_ended_{name}')
         STATE.update(spray=dict(STATE['spray'], map_ended_by_switch=False, refusal={
             'request': 'map', 'reason': 'switch_on', 'reason_text': 'Turn the cab switch off first'}))
@@ -584,6 +584,9 @@ def run_checks():
         check_last_class(browser, problems)
         check_start_answer(browser, problems)
         check_map_only(browser, problems)
+        from utils.paths import home_dir
+        add_map_runs(home_dir('maps') / 'runs')
+        check_maps(browser, BASE_URL + '/', 'standalone', (*VIEWPORTS, (390, 844, 'phone')), problems, shot, rig=False)
         browser.close()
 
     shutil.rmtree(TMP, ignore_errors=True)
