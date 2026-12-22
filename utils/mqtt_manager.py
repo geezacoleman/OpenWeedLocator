@@ -535,7 +535,10 @@ class OWLMQTTPublisher:
                 # not forward these): one event per saved image, and a small
                 # JPEG of the latest one for the controller's gallery.
                 'capture': f'owl/{device_id}/capture',
-                'thumb': f'owl/{device_id}/thumb'
+                'thumb': f'owl/{device_id}/thumb',
+                # Detection runs copied to the controller, which answers with
+                # a map_ack command (utils/detection_log.py RunKeeper)
+                'map': f'owl/{device_id}/map'
             }
         else:
             # Standalone mode: simple topics for backward compatibility
@@ -1214,7 +1217,7 @@ class OWLMQTTPublisher:
 
     # Commands broadcast on a ~1 Hz cadence (e.g. the controller's speed-adaptive
     # actuation loop) log at DEBUG; their handlers log real changes at INFO.
-    HIGH_FREQUENCY_COMMANDS = {'set_actuation_params'}
+    HIGH_FREQUENCY_COMMANDS = {'set_actuation_params', 'map_ack'}
 
     # Tracking values reported in state['track_params'] (owl.py attributes)
     TRACK_PARAM_KEYS = ('track_high_thresh', 'track_low_thresh', 'new_track_thresh',
@@ -1433,6 +1436,21 @@ class OWLMQTTPublisher:
                     self.logger.info(f"Crop buffer set to: {value}px")
                 except (ValueError, TypeError) as e:
                     self.logger.error(f"Invalid crop_buffer value: {e}")
+
+            elif action == 'map_ack':
+                keeper = getattr(self.owl_instance, 'run_keeper', None)
+                if keeper is not None:
+                    keeper.answer(command)
+
+            elif action == 'set_view_width':
+                try:
+                    width = float(command.get('value'))
+                except (TypeError, ValueError):
+                    self.logger.error(f"Invalid view width: {command.get('value')!r}")
+                else:
+                    log = getattr(self.owl_instance, 'detection_log', None)
+                    if log is not None:
+                        log.set_view(width)
 
             elif action == 'set_map_classes':
                 class_list = _class_list(command.get('value', []))
@@ -4008,7 +4026,7 @@ class OWLMQTTPublisher:
         payload = dict(gps_data)
         try:
             for key in ('latitude', 'longitude', 'accuracy', 'altitude',
-                        'speed_kmh', 'heading', 'timestamp', 'hdop', 'age_s'):
+                        'speed_kmh', 'heading', 'timestamp', 'hdop', 'age_s', 'view_m'):
                 if payload.get(key) is not None:
                     payload[key] = float(payload[key])
         except (TypeError, ValueError):
@@ -4456,6 +4474,13 @@ class OWLMQTTPublisher:
                 'timestamp': time.time()
             })
             self.client.publish(self.topics['indicators'], indicator_msg, qos=0)
+
+    def send_map(self, payload):
+        """One piece of a detection run, to the controller. True when it went
+        out. Rig broker only: the cloud bridge does not forward this topic."""
+        if not self.connected:
+            return False
+        return self.client.publish(self.topics['map'], json.dumps(payload), qos=0).rc == mqtt.MQTT_ERR_SUCCESS
 
     THUMB_INTERVAL_S = 2.0
 

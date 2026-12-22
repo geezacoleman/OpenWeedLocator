@@ -101,7 +101,7 @@ try:
     from utils import spray_mode, unit_policy
     from utils import ai_capability, model_catalog
     from utils.paths import home_dir
-    from utils.detection_log import WEED, DetectionLog, Frame
+    from utils.detection_log import WEED, DetectionLog, Frame, RunKeeper, view_width
     from utils.gps_manager import GPSState, TrackRecorder, nrf91_command, nrf91_start_gps
     from utils.actuation import DEFAULT_OFFSET_CM, SpeedAverager, ActuationCalculator, speed_warning
     from version import SystemInfo, VERSION
@@ -566,8 +566,13 @@ class Owl:
         # file lands inside the session dir so it ships in session ZIPs.
         self.track_recorder = TrackRecorder()
         # What was detected and where, recording or not (for the map)
-        self.detection_log = DetectionLog(lambda: self.dash.device_id if self.dash else socket.gethostname())
+        self.detection_log = DetectionLog(
+            lambda: self.dash.device_id if self.dash else socket.gethostname(),
+            outputs=len(self.relay_dict), view_m=view_width(self.config))
         self.relay_controller.on_switch = self.detection_log.output
+        self.run_keeper = RunKeeper(
+            self.detection_log, self.dash.send_map if self.dash and self.dash.networked_mode else None)
+        self.run_keeper.start()
         self._log_frame_failed = False
 
         if self.gps_source in ('serial', 'nrf91'):
@@ -2218,6 +2223,8 @@ class Owl:
             # Flush the session GPS track
             if hasattr(self, 'track_recorder') and self.track_recorder.recording:
                 safe_stop(self.track_recorder, 'track recorder', fallback_to_terminate=False)
+            if hasattr(self, 'run_keeper'):
+                self.run_keeper.stop()
             if hasattr(self, 'detection_log'):
                 safe_stop(self.detection_log, 'detection log', fallback_to_terminate=False)
 
@@ -3432,7 +3439,8 @@ class Owl:
                 heading=self.gps_data.get('heading'),
                 altitude=self.gps_data.get('altitude'))
 
-        self.detection_log.update(self._detection_enable, self.gps_data)
+        self.detection_log.update(self._detection_enable, self.gps_data,
+                                  all_on=self._spray_effective == spray_mode.BLANKET)
 
         # Spray timing once a second; system stats every 3 s. Stats used to
         # be gathered inside the detection loop, where psutil's sampling

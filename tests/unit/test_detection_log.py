@@ -414,3 +414,63 @@ def test_a_hung_disk_never_holds_up_detection(log, owl_home, monkeypatch):
         assert log._stretch._queue.qsize() <= log._stretch._queue.maxsize
     finally:
         hung.set()
+
+
+# ---------------------------------------------------------------------------
+# All outputs on
+# ---------------------------------------------------------------------------
+
+def test_all_outputs_on_without_detection_is_a_run(log, owl_home):
+    for out in range(2):
+        log.output(out, True)                 # switched before the run begins
+    for metre in range(0, 31):
+        log.clock[0] += 1
+        log.update(False, fix(metre, speed_kmh=KMH, source='dashboard'), all_on=True)
+    folder = the_run(log, owl_home)
+    assert {row['det'] for row in lines(folder)} == {0}
+    outputs = lines(folder, 'outputs')
+    assert {row['out'] for row in outputs} == {1, 2}
+    first = [row for row in outputs if row['out'] == 1]
+    assert sum(row['s'] for row in first) == pytest.approx(30, abs=1.5)
+    assert info(folder)['gps'] == 'dashboard'
+
+
+def test_an_output_that_stays_on_is_written_as_it_goes(log, owl_home, monkeypatch):
+    log.output(0, True)
+    for metre in range(0, 61):
+        log.clock[0] += 1
+        log.update(True, fix(metre, speed_kmh=KMH), all_on=True)
+        threading.Event().wait(0.01)
+    folder, = runs(owl_home)
+    written = lines(folder, 'outputs')
+    assert len(written) >= 3
+    for before, after in zip(written, written[1:]):
+        assert before['lat2'] == after['lat']         # no gap between them
+
+
+def test_an_output_switched_off_before_the_run_is_not_on(log, owl_home):
+    log.output(0, True)
+    log.output(0, False)
+    log.travel(0, 20)
+    assert lines(the_run(log, owl_home), 'outputs') == []
+
+
+def test_a_change_between_the_two_is_the_same_run(log, owl_home):
+    for metre in range(0, 20):
+        log.clock[0] += 1
+        log.update(metre < 10, fix(metre, speed_kmh=KMH), all_on=metre >= 10)
+    folder = the_run(log, owl_home)
+    rows = lines(folder)
+    assert [row.get('det', 1) for row in rows] == [int(m < 10) for m in metres(rows)]
+    assert metres(rows)[-1] == 19
+
+
+def test_counts_say_what_was_sampled_and_for_which_width(owl_home, log):
+    log.travel(0, 20, loose=[weed()], tracks=lambda i: [tracked(1)] if i < 5 else (), view_m=2.0)
+    folder = the_run(log, owl_home)
+    counts = lines(folder, 'counts')
+    total = sum(row['n']['ryegrass'] for row in counts)
+    sampled = sum(row.get('s', {}).get('ryegrass', 0) for row in counts)
+    assert total - sampled == 1
+    assert sampled == pytest.approx(20, abs=1)        # pictures 1 m long, a 2 m wide view
+    assert info(folder)['view_m'] == 2.0

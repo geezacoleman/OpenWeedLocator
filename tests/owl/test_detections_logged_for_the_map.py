@@ -121,3 +121,43 @@ def test_a_failure_in_the_log_is_reported_once_and_spraying_goes_on(rig, monkeyp
     on, off = r.show_card()
     assert on is not None and off is not None
     assert len([e for e in errors if 'not being logged for the map' in e]) == 1
+
+
+def test_all_outputs_on_is_logged_as_work_done(rig, owl_home):
+    r = rig(dash='standalone', spray=False)
+    with Drive(r):
+        r.command('set_detection_mode', value=2)
+        r.wait_for(lambda: r.owl.detection_log.recording, 'the run to begin')
+        time.sleep(1.5)
+        r.command('set_detection_mode', value=1)
+        r.wait_for(lambda: not r.owl.detection_log.recording, 'the run to end')
+    r.owl.detection_log.stop()
+    folder, = (owl_home / 'maps' / 'runs').iterdir()
+    assert {row['det'] for row in lines(folder, 'track')} == {0}
+    outputs = lines(folder, 'outputs')
+    assert {row['out'] for row in outputs} == set(range(1, len(r.owl.relay_dict) + 1))
+    assert all(along(row, 'lat2') > along(row) for row in outputs)
+
+
+@pytest.mark.allow_errors
+def test_the_view_width_can_be_changed_while_it_runs(rig, owl_home):
+    r = rig(dash='standalone')
+    r.command('set_view_width', value=0.8)
+    for wrong in (None, 'x', 0, 500):
+        r.command('set_view_width', value=wrong)
+    with Drive(r):
+        r.wait_for(lambda: r.owl.detection_log.recording, 'the run to begin')
+        time.sleep(1.5)
+    r.owl.detection_log.stop()
+    folder, = (owl_home / 'maps' / 'runs').iterdir()
+    assert json.loads((folder / 'run.json').read_text())['view_m'] == 0.8
+
+
+def test_a_rig_owl_sends_its_run_and_heeds_the_answer(rig, owl_home):
+    r = rig(dash='networked')
+    sent = []
+    r.owl.run_keeper._send = lambda payload: sent.append(payload) or True
+    with Drive(r):
+        r.wait_for(lambda: sent, 'the run to be sent')
+        r.command('map_ack', run=sent[0]['run'], sizes={'track': 0, 'points': 0, 'counts': 0, 'outputs': 0})
+        r.wait_for(lambda: any(p['file'] == 'track' and p['at'] == 0 for p in sent), 'the track to follow')
