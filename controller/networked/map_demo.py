@@ -5,8 +5,9 @@ Four OWLs drive up and down a pretend field. Their positions, logs, copies to
 the controller and Map only are the real code (utils/detection_log.py, the
 controller's own messages); only the broker, the receiver and the camera are
 made up. Everything it writes is under demo/ and the settings file is not
-touched. OWL 4 is out of reach for a while in every five minutes, and its
-part of the map follows when it is back.
+touched. OWL 4 is out of reach for a while in every three minutes, and its
+part of the map follows when it is back. The receiver sends NMEA to the
+controller's own GPS port: it wanders, and now and then it loses its fix.
 """
 
 import json
@@ -30,7 +31,8 @@ logger = logging.getLogger(__name__)
 ORIGIN = (-31.0, 152.0)          # the south-west corner
 WIDE, LONG, HEADLAND = 160.0, 120.0, 8.0
 OWLS = ('owl-1', 'owl-2', 'owl-3', 'owl-4')
-AWAY_EVERY_S, AWAY_FOR_S = 300, 60
+AWAY_EVERY_S, AWAY_FOR_S = 180, 45
+NO_FIX_EVERY_S, NO_FIX_FOR_S = 150, 7
 CLASSES = {0: 'ryegrass', 1: 'thistle', 2: 'rock'}
 VIEW_M = 3.0
 VIEW_PX = (0, 640, 400, 640)
@@ -61,10 +63,10 @@ def route(spacing):
 class Vehicle:
     """Where the antenna is while the rig follows the route, over and over."""
 
-    KMH, TURN_KMH, GAINS_KMH = 11.0, 4.0, 2.0
+    KMH, TURN_KMH, GAINS_KMH, SLOWS_AT_M = 11.0, 4.0, 2.0, 10.0
 
-    def __init__(self, spacing):
-        self._corners = route(spacing)
+    def __init__(self, corners):
+        self._corners = corners
         self._next = 1
         self.x, self.y = self._corners[0]
         self.kmh = self.heading = 0.0
@@ -72,7 +74,7 @@ class Vehicle:
     def step(self, dt):
         tx, ty = self._corners[self._next]
         left = math.hypot(tx - self.x, ty - self.y)
-        wanted = self.TURN_KMH if left < 10 else self.KMH
+        wanted = self.TURN_KMH if left < self.SLOWS_AT_M else self.KMH
         self.kmh += max(-self.GAINS_KMH * dt * 3, min(self.GAINS_KMH * dt, wanted - self.kmh))
         move = self.kmh / 3.6 * dt
         if left <= move:
@@ -84,16 +86,34 @@ class Vehicle:
         self.y += (ty - self.y) / left * move
 
 
-def nmea(lat, lon, kmh, heading, now):
+class Receiver:
+    """What a receiver on the vehicle sends. Its error wanders slowly, as a
+    real one's does: wander_m is the standard deviation each way."""
+
+    SETTLES_S = 60.0
+
+    def __init__(self, vehicle, wander_m, seed=1):
+        self.vehicle, self.wander_m = vehicle, wander_m
+        self._random = random.Random(seed)
+        self.error = [self._random.gauss(0, wander_m), self._random.gauss(0, wander_m)]
+
+    def read(self, dt, fix=True):
+        keep = math.exp(-dt / self.SETTLES_S)
+        self.error = [e * keep + self._random.gauss(0, self.wander_m) * math.sqrt(1 - keep * keep) for e in self.error]
+        lat, lon = local_to_latlon(self.vehicle.x + self.error[0], self.vehicle.y + self.error[1], *ORIGIN)
+        return nmea(lat, lon, self.vehicle.kmh, self.vehicle.heading, datetime.now(timezone.utc), fix)
+
+
+def nmea(lat, lon, kmh, heading, now, fix=True):
     """RMC and GGA, as a receiver sends them."""
 
     def angle(value, digits, signs):
         whole = int(abs(value))
         return f'{whole:0{digits}d}{(abs(value) - whole) * 60:09.6f},{signs[value < 0]}'
-    place = f'{angle(lat, 2, "NS")},{angle(lon, 3, "EW")}'
+    place = f'{angle(lat, 2, "NS")},{angle(lon, 3, "EW")}' if fix else ',,,'
     out = ''
-    for body in (f'GPRMC,{now:%H%M%S}.{now.microsecond // 10000:02d},A,{place},{kmh / 1.852:.2f},{heading:.1f},{now:%d%m%y},,,A',
-                 f'GPGGA,{now:%H%M%S}.{now.microsecond // 10000:02d},{place},1,11,0.9,210.0,M,0.0,M,,'):
+    for body in (f'GPRMC,{now:%H%M%S}.{now.microsecond // 10000:02d},{"A" if fix else "V"},{place},{kmh / 1.852:.2f},{heading:.1f},{now:%d%m%y},,,A',
+                 f'GPGGA,{now:%H%M%S}.{now.microsecond // 10000:02d},{place},{int(fix)},11,0.9,210.0,M,0.0,M,,'):
         total = 0
         for letter in body:
             total ^= ord(letter)
@@ -175,7 +195,7 @@ class DemoRig:
 
     def __init__(self, controller):
         self.controller = controller
-        self.vehicle = Vehicle(LAYOUT['width'])
+        self.vehicle = Vehicle(route(LAYOUT['width']))
         self.growing = plants()
         controller.map_layout = dict(LAYOUT)
         self._fields()
@@ -232,19 +252,18 @@ class DemoRig:
 
     def _drive(self):
         port = self.controller.config.getint('GPS', 'nmea_port', fallback=8500)
-        receiver, sent = None, 0.0
+        receiver, link, sent = Receiver(self.vehicle, wander_m=0.7), None, 0.0
         while True:
             began = time.monotonic()
             self.vehicle.step(self.STEP_S)
             for owl in self.owls.values():
                 owl.look(self.growing)
             if began - sent >= 0.5:
+                lines = receiver.read(began - sent, fix=began % NO_FIX_EVERY_S > NO_FIX_FOR_S)
                 sent = began
-                lat, lon = local_to_latlon(self.vehicle.x, self.vehicle.y, *ORIGIN)
                 try:
-                    receiver = receiver or socket.create_connection(('127.0.0.1', port), timeout=1)
-                    receiver.sendall(nmea(lat, lon, self.vehicle.kmh, self.vehicle.heading,
-                                          datetime.now(timezone.utc)).encode())
+                    link = link or socket.create_connection(('127.0.0.1', port), timeout=1)
+                    link.sendall(lines.encode())
                 except OSError:
-                    receiver = None
+                    link = None
             time.sleep(max(0.0, self.STEP_S - (time.monotonic() - began)))

@@ -8,13 +8,13 @@ from datetime import datetime, timezone
 import pytest
 
 from controller.networked import map_demo
-from controller.networked.map_demo import LONG, WIDE, DemoRig, Vehicle, nmea
+from controller.networked.map_demo import LONG, WIDE, DemoRig, Receiver, Vehicle, nmea, route
 from utils.detection_map import MapStore
 from utils.gps_manager import GPSState
 
 
 def test_the_vehicle_drives_over_the_whole_field():
-    vehicle = Vehicle(12.0)
+    vehicle = Vehicle(route(12.0))
     places = []
     for _ in range(12_000):
         vehicle.step(0.1)
@@ -31,6 +31,19 @@ def test_its_sentences_are_ones_the_receiver_code_reads():
     assert fix['latitude'] == pytest.approx(-31.0005, abs=1e-6)
     assert fix['longitude'] == pytest.approx(152.0007, abs=1e-6)
     assert fix['speed_kmh'] == pytest.approx(10, abs=0.1) and fix['fix_valid']
+
+
+def test_the_receiver_can_lose_its_fix():
+    state = GPSState()
+    receiver = Receiver(Vehicle(route(12.0)), wander_m=0.7)
+    places = []
+    for fix in (True, False):
+        for line in receiver.read(0.5, fix).splitlines():
+            state.update_from_line(line)
+        now = state.get_dict()
+        assert now['fix_quality'] == int(fix)
+        places.append((now['latitude'], now['longitude'], state.last_fix_time))
+    assert places[0] == places[1], 'a position came without a fix'
 
 
 def test_map_only_in_the_demo_makes_one_map_of_four_owls(make_controller, tmp_path, monkeypatch):

@@ -244,7 +244,8 @@ class Place:
 
     def __init__(self, layout, info):
         layout = layout or {}
-        own = info.get('gps') == 'serial'
+        # On a rig, an OWL with its own receiver: the antenna is on that OWL
+        own = info.get('gps') == 'serial' and bool(layout.get('order') or layout.get('offsets'))
         logged = info.get('view_m') or VIEW_WIDTH_M
         self.view = layout.get('view') or logged
         offsets = {} if own else owl_offsets(layout)
