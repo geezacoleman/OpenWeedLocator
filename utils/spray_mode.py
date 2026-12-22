@@ -16,10 +16,15 @@ Priority, highest first:
   2. hardware switch off          -> off   (inhibit)
   3. any fault, on_error = off    -> off   (inhibit)
   4. link lost while blanket, on_error = off -> off (inhibit; spot continues)
-  5. a fault that stops detection, on_error = on, spraying requested -> blanket
-  6. the operator's request
+  5. none of the chosen classes in the model since detection was asked for
+                                  -> off   (inhibit, whatever on_error is)
+  6. a fault that stops detection, on_error = on, spraying requested -> blanket
+  7. the operator's request
 
-Map only ('map') runs detection with every output off, so rules 2 and 5 do
+Rule 5 is a start that cannot work: detection is refused and the fault says
+why. Once it has worked, losing the classes is a fault like any other.
+
+Map only ('map') runs detection with every output off, so rules 2 and 6 do
 not apply to it: it needs no switch, and no fault turns it into a blanket. A
 switch that is on ends it, and while one is on it cannot be started.
 
@@ -59,6 +64,7 @@ SWITCH_OFF = 'switch_off'
 SWITCH_ON = 'switch_on'     # Map only, with the switch on
 MAP_ONLY = 'map_only'       # an output test or hold, during Map only
 LINK_LOST = 'link_lost'
+NO_CLASSES = 'ai_classes'   # fault: the model has none of the chosen classes
 FAULT_PREFIX = 'fault:'
 
 # What a person reads. Sentence case, no codes.
@@ -110,12 +116,13 @@ class SprayInputs:
     faults: dict = field(default_factory=dict)
     on_error: str = 'off'            # off | on
     link_lost: bool = False          # networked OWL with no word from its controller
+    classes_ok: bool = False         # the model has had the chosen classes since the request
 
 
 def resolve(inputs):
     """(mode, reason). reason is None when the operator's request is followed
     as asked; otherwise it names why not. Fault reasons are
-    'fault:off:<code>' (an inhibit, on_error = off) or 'fault:<code>'
+    'fault:off:<code>' (an inhibit) or 'fault:<code>'
     (blanket, on_error = on)."""
     request = inputs.request if inputs.request in MODES else OFF
     on_error_on = str(inputs.on_error).strip().lower() == 'on'
@@ -131,6 +138,8 @@ def resolve(inputs):
         return OFF, FAULT_PREFIX + 'off:' + _first(inputs.faults)
     if inputs.link_lost and request == BLANKET and not on_error_on:
         return OFF, LINK_LOST
+    if NO_CLASSES in inputs.faults and request in DETECTING and not inputs.classes_ok:
+        return OFF, FAULT_PREFIX + 'off:' + NO_CLASSES
     if on_error_on and request in (SPOT, BLANKET):
         blind = [code for code, possible in inputs.faults.items() if not possible]
         if blind:

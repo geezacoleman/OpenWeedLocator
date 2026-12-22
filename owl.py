@@ -488,6 +488,10 @@ class Owl:
         self._pending_map_classes = None
         self._class_check = None           # last result of _check_classes, and when
         self._class_check_since = 0.0
+        self._classes_ok = False           # the model has had them since the last request
+        self._class_change = None          # a change being held (_accepted_changes), and when
+        self._class_change_since = 0.0
+        self._change_refused_until = 0.0
         self._pending_lut_profile = None
         self._pending_lut_sensitivity = None
         # Driver paused recording (dashboard): session stays open, nothing saved
@@ -1628,9 +1632,11 @@ class Owl:
 
                 # Pre-load detectors/models outside detection guard so they're
                 # ready instantly when the user enables detection.
+                asked_algorithm, new_model, new_classes = self._accepted_changes(algorithm, weed_detector)
+
                 # Live algorithm switching
-                if self._pending_algorithm and (weed_detector is None or self._pending_algorithm != algorithm):
-                    new_algorithm = self._pending_algorithm
+                if asked_algorithm and (weed_detector is None or asked_algorithm != algorithm):
+                    new_algorithm = asked_algorithm
                     # A Hailo model holds the device: let it go before an AI
                     # load, and reload it if the switch fails
                     released = new_algorithm in AI_ALGORITHMS and _release(weed_detector)
@@ -1676,9 +1682,9 @@ class Owl:
                         self.dash.state['algorithm_pending'] = None
 
                 # Live model switching
-                if self._pending_model:
-                    new_model = self._pending_model
-                    self._pending_model = None
+                if new_model:
+                    if self._pending_model is new_model:
+                        self._pending_model = None
                     previous_model = self._model_path
                     released = algorithm in AI_ALGORITHMS and _release(weed_detector)
                     try:
@@ -1734,9 +1740,9 @@ class Owl:
                                 _ai_unavailable(e)
 
                 # Live detect_classes update
-                if self._pending_detect_classes is not None:
-                    new_classes = self._pending_detect_classes
-                    self._pending_detect_classes = None
+                if new_classes is not None:
+                    if self._pending_detect_classes is new_classes:
+                        self._pending_detect_classes = None
                     self._detect_classes_list = new_classes
                     if weed_detector and hasattr(weed_detector, 'update_detect_classes'):
                         weed_detector.update_detect_classes(new_classes or None)
@@ -2646,10 +2652,11 @@ class Owl:
             self._ai_capability = ai
         return self._ai_capability
 
-    def _ai_build_order(self):
+    def _ai_build_order(self, model_path=None):
         """(Model or None, [Build to try], reason when there is nothing) for
-        [GreenOnGreen] model_path, by utils/model_catalog.py's rules."""
-        models_dir, name = model_catalog.locate(self._model_path, home=home_dir())
+        model_path, by default the one in [GreenOnGreen], by
+        utils/model_catalog.py's rules."""
+        models_dir, name = model_catalog.locate(model_path or self._model_path, home=home_dir())
         if models_dir.is_dir():
             try:
                 from utils.greenongreen import pt_class_names
@@ -2714,21 +2721,29 @@ class Owl:
                 self._set_ai_status('ok')
 
     # Classes and model can change in either order (a profile, a rejoining
-    # OWL): a mismatch is a fault only once it has lasted this long. Nothing
-    # is acted on meanwhile (GreenOnGreen.classes_unknown).
+    # OWL): a mismatch is a fault, or a change refused, only once it has
+    # lasted this long. Nothing is acted on meanwhile
+    # (GreenOnGreen.classes_unknown).
     _CLASS_FAULT_AFTER_S = 2.0
+    _CHANGE_REFUSED_SHOWN_S = 30.0
 
     def _check_classes(self, detector, algorithm):
         """Compare the chosen classes with the model's, once per frame: a
         fault when it has none of them, a warning when it lacks some.
-        detector: None unless an AI algorithm is running."""
+        detector: None unless an AI model is running."""
         missing = tuple(detector.missing_classes) if detector is not None else ()
         unknown = bool(missing) and detector.classes_unknown
         now = time.monotonic()
+        if self._detection_enable and not unknown and (detector is not None or algorithm not in AI_ALGORITHMS):
+            self._classes_ok = True
+        if self._change_refused_until and now >= self._change_refused_until:
+            self._change_refused_until = 0.0
+            self._class_check = None          # say again only what still holds
         key = (missing, unknown, detector and tuple(detector.model.names.values()), algorithm)
         if key != self._class_check:
             self._class_check, self._class_check_since = key, now
-            self._clear_fault('ai_classes')
+            if not unknown:
+                self._clear_fault('ai_classes')
             warning = None
             if missing and not unknown:
                 chosen = [n for n in detector.named_classes(self._detect_classes_list)
@@ -2737,15 +2752,77 @@ class Owl:
                 warning = (f"Not in the model {self._model_label()}: {', '.join(missing)}. "
                            f"{doing}: {', '.join(chosen)}.")
                 self.logger.warning(f'[AI] {warning}')
-            if self.dash:
+            if self.dash and not self._change_refused_until:
                 self.dash.state['class_warning'] = warning
-        if (unknown and 'ai_classes' not in self._faults
-                and now - self._class_check_since >= self._CLASS_FAULT_AFTER_S):
+        if unknown and now - self._class_check_since >= self._CLASS_FAULT_AFTER_S:
             what = 'crop classes' if algorithm == 'gog-hybrid' else 'classes'
+            message = f"Chosen {what} not in {self._model_label()}: {', '.join(missing)}. Open AI models"
+            active = self._faults.get('ai_classes')
+            if active:
+                active['message'] = message
+                return
             self._fault(
-                'ai_classes',
-                f"Chosen {what} not in {self._model_label()}: {', '.join(missing)}. Open AI models.",
-                detection_possible=True, action='no_targets')
+                'ai_classes', message, detection_possible=False, action='blanket' if self._classes_ok else 'nozzles_off')
+
+    def _accepted_changes(self, algorithm, detector):
+        """The queued (algorithm, model, classes to act on), None for what is
+        not queued. While detection runs, a change that leaves none of the
+        chosen classes in the model is held for the rest of a profile to
+        arrive, then dropped: detection carries on with what it had."""
+        changes = (self._pending_algorithm, self._pending_model, self._pending_detect_classes)
+        nothing = (None, None, None)
+        if changes == nothing:
+            self._class_change = None
+            return changes
+        if not self._detection_enable or 'ai_classes' in self._faults:
+            self._class_change = None
+            return changes
+        new_algorithm, new_model, new_classes = changes
+        now = time.monotonic()
+        if self._class_change is None or self._class_change[0] != changes:
+            chosen = self._detect_classes_list if new_classes is None else new_classes
+            fits, model = True, self._model_label()
+            if (new_algorithm or algorithm) in AI_ALGORITHMS and chosen:
+                if new_model or detector is None or algorithm not in AI_ALGORITHMS:
+                    model, names = self._class_names_of(new_model or self._model_path)
+                else:
+                    names = list(detector.model.names.values())
+                known = {n.lower() for n in names or ()} | {f'class {i}' for i in range(len(names or ()))}
+                fits = not names or any(c.strip().lower() in known for c in chosen)
+            self._class_change = (changes, fits, f"Not changed: {', '.join(chosen)} not in {model}. "
+                                                 f"Turn Detection off first")
+            self._class_change_since = now
+        _, fits, refusal = self._class_change
+        if fits:
+            return changes
+        if now - self._class_change_since < self._CLASS_FAULT_AFTER_S:
+            return nothing
+        self._class_change = None
+        if self._pending_algorithm is new_algorithm:
+            self._pending_algorithm = None
+        if self._pending_model is new_model:
+            self._pending_model = None
+        if new_classes is not None and self._pending_detect_classes is new_classes:
+            self._pending_detect_classes = None
+            if self.dash:        # the command saved the new list already
+                self.dash._keep('GreenOnGreen', 'detect_classes', ', '.join(self._detect_classes_list))
+        self.logger.warning(f'[AI] {refusal}')
+        self._change_refused_until = now + self._CHANGE_REFUSED_SHOWN_S
+        if self.dash:
+            self.dash.state['class_warning'] = refusal + '.'
+        return nothing
+
+    def _class_names_of(self, model_path):
+        """(name, class names or None when not known) of a model not loaded."""
+        try:
+            from utils.greenongreen import pt_class_names
+            model, order, _ = self._ai_build_order(model_path)
+            if not order:
+                return None, None      # loading it says what is wrong
+            return model.name, model_catalog.class_names(model, order[0], pt_names=pt_class_names)[0]
+        except Exception as e:
+            self.logger.warning(f'[AI] class names of {model_path} not read: {e}')
+            return None, None
 
     def _model_label(self):
         return self._ai_running[0].name if self._ai_running and self._ai_running[0] else 'in use'
@@ -2765,6 +2842,9 @@ class Owl:
         if self._faults.pop(code, None) is None:
             return
         self.logger.info(f"[FAULT] {code} cleared")
+        refusal = self._spray_refusal
+        if refusal and spray_mode.fault_code(refusal['reason']) == code:
+            self._spray_refusal = None      # asking again would work now
         self._show_fault_led()
         self._apply_spray(publish=self._can_publish_here())
 
@@ -2843,13 +2923,15 @@ class Owl:
             faults={code: f['detection_possible'] for code, f in self._faults.items()
                     if code != 'link_lost'},
             on_error=self.on_error,
-            link_lost=self._link_lost)
+            link_lost=self._link_lost,
+            classes_ok=self._classes_ok)
 
     def _set_request_locked(self, mode, source):
         """Store the operator's request unless an inhibit refuses it.
         (accepted, reason). Caller holds _spray_lock."""
         if mode != spray_mode.OFF:
             inputs = self._spray_inputs(request=mode)
+            inputs.classes_ok = self._classes_ok and mode == self._spray_request
             if mode == spray_mode.MAP:
                 inputs.switch = self._read_switch()    # as it is now, not at the last tick
             _, reason = spray_mode.resolve(inputs)
@@ -2858,12 +2940,15 @@ class Owl:
                                     f"{spray_mode.reason_text(reason)}")
                 self._spray_refusal = {'request': mode, 'reason': reason,
                                        'reason_text': spray_mode.reason_text(reason)}
+                if source == 'switch' and self._spray_request == spray_mode.OFF:
+                    self._spray_stopped = reason     # the switch has to go off and on again
                 return False, reason
         self._spray_refusal = None
         if mode != self._spray_request:
             self.logger.info(f"Spray request: {mode} (from {source})")
             self._spray_source = source
             self._spray_requested_at = time.time()
+            self._classes_ok = False
             self._map_ended_by_switch_at = (
                 time.monotonic() if source == 'switch' and self._spray_request == spray_mode.MAP
                 else None)
@@ -2979,7 +3064,9 @@ class Owl:
             return spray_mode.FIRSTBOOT
         if self._spray_request == spray_mode.MAP:
             return spray_mode.MAP_ONLY
-        _, reason = spray_mode.resolve(self._spray_inputs(request=spray_mode.SPOT))
+        inputs = self._spray_inputs(request=spray_mode.SPOT)
+        inputs.classes_ok = True       # an output test needs no classes
+        _, reason = spray_mode.resolve(inputs)
         if reason and reason.startswith('fault:off:'):
             return reason
         return None

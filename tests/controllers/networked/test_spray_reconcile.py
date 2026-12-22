@@ -268,6 +268,17 @@ class TestMapOnly:
         ctrl._reconcile_spray()
         assert sent(ctrl) == [] and ctrl.desired_state['owl-2']['spray'] == 'spot'
 
+    def test_a_refused_start_is_shown_and_not_sent_again(self, ctrl):
+        """on_error = on: the OWL is off with no reason but the refusal."""
+        self.rig(ctrl, owl_1='spot', owl_2='off')
+        ctrl.send_command('all', 'toggle_detection', True)
+        ctrl.owls_state['owl-2']['spray']['refusal'] = {'request': 'spot', 'reason': 'fault:off:ai_classes'}
+        ctrl.mqtt_client.publish.reset_mock()
+        age_sends(ctrl)
+        ctrl._reconcile_spray()
+        assert sent(ctrl) == [] and ctrl.desired_state['owl-2']['spray'] == 'off'
+        assert ctrl._spray_for('owl-1', 'spot') == 'spot'
+
     def test_the_spray_switch_on_one_owl_ends_it_there(self, ctrl):
         self.rig(ctrl, owl_1='map', owl_2='map')
         ctrl.send_command('all', 'set_map_only', True)

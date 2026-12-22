@@ -420,7 +420,6 @@ const Shell = (function () {
         nozzles_off: 'Outputs are off.', blanket: 'All outputs on while detection is on.',
         spot_spray: 'Detection continues.', blanket_off: 'Outputs follow detection again.',
         continue: 'Detection continues.',
-        no_targets: 'Detection switches no outputs until this is fixed.',
     };
     // The Map tab acts on the whole rig
     function renderMap(online) {

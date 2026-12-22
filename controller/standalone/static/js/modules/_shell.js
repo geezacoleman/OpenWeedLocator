@@ -328,7 +328,6 @@ const Shell = (function () {
         spot_spray: 'Detection continues.',
         blanket_off: 'Outputs follow detection again.',
         continue: 'Detection continues.',
-        no_targets: 'Detection switches no outputs until this is fixed.',
     };
     const BLOCKED = {
         no_drive: 'No USB drive found. Insert a drive and press Record again.',

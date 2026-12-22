@@ -23,7 +23,7 @@ import itertools
 import pytest
 
 from utils import spray_mode as sm
-from utils.spray_mode import OFF, SPOT, BLANKET, MAP, SprayInputs, resolve
+from utils.spray_mode import OFF, SPOT, BLANKET, MAP, SprayInputs, is_inhibit, resolve
 
 # {code: detection still possible}
 FAULTS = {
@@ -177,6 +177,35 @@ class TestMapOnly:
 
 
 @pytest.mark.unit
+class TestNoneOfTheChosenClassesInTheModel:
+    FAULT = {'ai_classes': False}
+
+    @pytest.mark.parametrize('on_error', ['off', 'on'])
+    @pytest.mark.parametrize('switch', [None, 'on'])
+    def test_detection_does_not_start(self, on_error, switch):
+        got = resolve(SprayInputs(request=SPOT, switch=switch, faults=self.FAULT, on_error=on_error))
+        assert got == (OFF, 'fault:off:ai_classes') and is_inhibit(got[1])
+
+    @pytest.mark.parametrize('on_error', ['off', 'on'])
+    def test_map_only_does_not_start(self, on_error):
+        assert resolve(SprayInputs(request=MAP, faults=self.FAULT, on_error=on_error)) == (OFF, 'fault:off:ai_classes')
+
+    def test_lost_while_running_follows_on_error(self):
+        running = dict(request=SPOT, faults=self.FAULT, classes_ok=True)
+        assert resolve(SprayInputs(on_error='off', **running)) == (OFF, 'fault:off:ai_classes')
+        assert resolve(SprayInputs(on_error='on', **running)) == (BLANKET, 'fault:ai_classes')
+
+    def test_map_only_never_switches_an_output_on(self):
+        assert resolve(SprayInputs(request=MAP, faults=self.FAULT, on_error='on', classes_ok=True)) == (MAP, None)
+
+    def test_all_outputs_on_needs_no_classes(self):
+        assert resolve(SprayInputs(request=BLANKET, faults=self.FAULT, on_error='on'))[0] == BLANKET
+
+    def test_the_camera_lost_as_well_changes_nothing(self):
+        faults = {'camera_lost': False, 'ai_classes': False}
+        assert resolve(SprayInputs(request=SPOT, faults=faults, on_error='on')) == (OFF, 'fault:off:ai_classes')
+
+
 class TestHelpers:
     @pytest.mark.parametrize('reason, inhibit', [
         ('firstboot', True), ('switch_off', True), ('link_lost', True),

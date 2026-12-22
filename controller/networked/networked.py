@@ -844,12 +844,13 @@ class CentralController:
                 self._spray_unanswered[oid] = 0
                 continue
             refusal = spray_block.get('refusal') or {}
-            if desired == 'map' and refusal.get('request') == 'map':
-                # Its cab switch is on: the screen shows what it is doing
+            if desired in ('map', 'spot') and refusal.get('request') == desired:
+                # It cannot start (its cab switch, its classes): the screen
+                # shows what it is doing, and asking again changes nothing
                 self.desired_state.setdefault(oid, {})['spray'] = reported
                 self._spray_unanswered[oid] = 0
                 self._set_spray_notice(oid, None)
-                logger.info(f"{oid} refused Map only ({refusal.get('reason')})")
+                logger.info(f"{oid} refused {desired} ({refusal.get('reason')})")
                 continue
             if reason and reported == 'off':
                 # The OWL stopped and said why: adopt it (screen shows off)
