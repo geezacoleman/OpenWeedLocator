@@ -685,12 +685,13 @@ class MapStore:
         try:
             with open(self.folder / 'maps.json', encoding='utf-8') as f:
                 index = json.load(f)
-            return {'maps': list(index['maps']), 'gone': list(index.get('gone', []))}
+            return {'maps': list(index['maps']), 'gone': list(index.get('gone', [])),
+                    'numbers': dict(index.get('numbers', {}))}
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             logger.error('maps.json could not be read: the maps are made again, without their names')
-        return {'maps': [], 'gone': []}
+        return {'maps': [], 'gone': [], 'numbers': {}}
 
     def _save(self):
         write_json(self.folder / 'maps.json', self._index)
@@ -756,9 +757,10 @@ class MapStore:
         return True
 
     def _new_id(self, day):
-        taken = {r['id'] for r in self._index['maps']}
+        """Never one that was used before, also when that map is deleted."""
         day = re.sub(r'\D', '', day)
-        return next(i for i in (f'{day}-{n}' for n in range(1, 100_000)) if i not in taken)
+        number = self._index['numbers'][day] = self._index['numbers'].get(day, 0) + 1
+        return f'{day}-{number}'
 
     @staticmethod
     def _widen(record, box):

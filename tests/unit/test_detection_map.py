@@ -203,6 +203,17 @@ def test_join_and_split(store):
         store.split(first, [far.name])
 
 
+def test_the_id_of_a_map_is_never_used_again(store):
+    """Something that keeps a copy of a map finds it by this id."""
+    write_run(store.runs)
+    write_run(store.runs, north=3000, number=900)
+    used = {m['id'] for m in store.maps()}
+    store.delete(max(used))
+    again = MapStore(store.folder)
+    write_run(again.runs_folder, north=6000, number=950)
+    assert len(used) == 2 and len({m['id'] for m in again.maps()} - used) == 1
+
+
 def test_maps_of_two_days_are_not_joined(store):
     write_run(store.runs)
     write_run(store.runs, day='2026-12-23')

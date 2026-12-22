@@ -20,7 +20,7 @@ window.OwlMaps = (function () {
         kmz: ['KMZ', 'For Google Earth'],
         csv: ['CSV', 'For spreadsheets'],
     };
-    const LAYERS = { cells: 'Density squares', points: 'Each detection', patches: 'Patches', track: 'Track' };
+    const LAYERS = { cells: 'Density squares', points: 'Individuals', patches: 'Patches', track: 'Track' };
 
     let el = null;               // {list, panel, notices}
     let opts = {};
@@ -175,6 +175,7 @@ window.OwlMaps = (function () {
     function start() {
         if (map || typeof L === 'undefined') return;
         map = L.map(el.panel.querySelector('.om-leaflet'), {
+            fadeAnimation: false,           // the squares would flash each time a live map grows
             zoomControl: false, center: [-25, 134], zoom: 3, maxZoom: 22, preferCanvas: true,
         });
         L.control.zoom({ position: 'topright' }).addTo(map);
@@ -347,9 +348,10 @@ window.OwlMaps = (function () {
             if (lost.length && boom && boom.rig) {
                 out.push(U().notice('warn', '<b>' + esc(lost.join(', ')) + ': boom position not set.</b>' + layoutLink));
             }
-            const part = m.owls.filter((o) => !o.complete).map((o) => o.id);
-            if (part.length) {
-                out.push(U().notice('info', '<b>Map incomplete.</b> Part is still on ' + esc(part.join(', ')) + '.'));
+            const away = m.owls.filter((o) => !o.complete).map((o) => o.id);
+            if (away.length && boom && boom.rig) {
+                out.push(U().notice('info', '<b>' + esc(away.join(', ')) + ' offline.</b> ' +
+                    (away.length > 1 ? 'Their detections are added when they reconnect.' : 'Its detections are added when it reconnects.')));
             }
             if (m.area_ha === null) out.push(U().notice('info', '<b>No area: camera view width not set.</b>' + layoutLink));
         }
@@ -364,7 +366,7 @@ window.OwlMaps = (function () {
     function buildPanel() {
         el.panel.innerHTML =
             '<div class="om-bar"><div class="om-chips"></div>' +
-            '<div class="ou-seg om-mode"><button type="button" data-mode="density" aria-pressed="true">Density</button><button type="button" data-mode="each" aria-pressed="false">Each one</button></div>' +
+            '<div class="ou-seg om-mode"><button type="button" data-mode="density" aria-pressed="true">Density</button><button type="button" data-mode="each" aria-pressed="false">Individuals</button></div>' +
             '<button type="button" class="ou-btn navy slim" data-a="download">' + U().ICONS.down + 'Download</button>' +
             '<button type="button" class="ou-btn ghost slim" data-a="more">More</button></div>' +
             '<div class="om-map"><div class="om-leaflet"></div><div class="om-gps" hidden></div>' +
