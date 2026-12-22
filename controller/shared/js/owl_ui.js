@@ -385,18 +385,19 @@
         // Classes
         const classes = s.model_classes || {};
         const names = Object.keys(classes).map((k) => classes[k]);
-        const picked = o.pickedClasses || s.detect_classes || [];
+        const chosen = o.pickedClasses || s.detect_classes || [];
+        const picked = knownClasses(chosen, names);
         let cls = '<span class="ou-list-head">Targets</span><div class="ou-list"><div class="ou-classes">';
         if (!names.length) {
             cls += '<span class="ou-hint">Load a model to see what it can find.</span>';
         } else {
             names.forEach((n) => {
-                const on = !picked.length || picked.indexOf(n) !== -1;
+                const on = !chosen.length || picked.indexOf(n) !== -1;
                 cls += '<button type="button" class="ou-cls' + (on ? ' on' : '') + '" data-cls="' + esc(n) + '"><i></i>' + esc(n) + '</button>';
             });
         }
         cls += '</div></div>';
-        if (names.length) cls += '<p class="ou-hint">' + (picked.length ? picked.length + ' of ' + names.length + ' classes targeted.' : 'All classes are targeted.') + '</p>';
+        if (names.length) cls += '<p class="ou-hint">' + (chosen.length ? picked.length + ' of ' + names.length + ' classes targeted.' : 'All classes are targeted.') + '</p>';
 
         // Models list
         const rows = modelRows(s);
@@ -463,14 +464,38 @@
         }));
     }
 
+    // The picked names this model has, spelled the model's way
+    function knownClasses(picked, all) {
+        const want = (picked || []).map((n) => String(n).trim().toLowerCase());
+        return all.filter((n) => want.indexOf(n.toLowerCase()) !== -1);
+    }
+
     // Class selection rule: empty list = everything. Toggling from "all"
-    // leaves every other class on.
+    // leaves every other class on. Names the model does not have are dropped.
     function toggleClass(picked, name, all) {
-        let next = picked && picked.length ? picked.slice() : all.slice();
+        let next = picked && picked.length ? knownClasses(picked, all) : all.slice();
         const i = next.indexOf(name);
         if (i === -1) next.push(name); else next.splice(i, 1);
         if (next.length === all.length) next = [];
         return next;
+    }
+
+    // toggleClass, asking first when it would turn the last class off.
+    // Resolves to the new list, or null to leave things as they are.
+    async function chooseClass(picked, name, all, algorithm) {
+        const known = knownClasses(picked, all);
+        if (known.length === 1 && known[0] === name && all.length > 1) {
+            const ok = await confirmSheet({
+                title: 'No classes selected',
+                body: algorithm === 'gog-hybrid'
+                    ? 'The OWL will treat everything the model finds as crop.'
+                    : 'The OWL will act on everything it detects, crop included.',
+                ok: algorithm === 'gog-hybrid' ? 'Treat all as crop' : 'Act on everything',
+                okClass: algorithm === 'gog-hybrid' ? 'navy' : 'stop', cancel: 'Go back',
+            });
+            if (!ok) return null;
+        }
+        return toggleClass(picked, name, all);
     }
 
     // ---------- sheets ----------
@@ -1053,7 +1078,7 @@
         fmtGB: fmtGB, fmtBytes: fmtBytes, relTime: relTime, sessionWhen: sessionWhen,
         MODE_LABELS: MODE_LABELS, algoMode: algoMode,
         canRunAI: canRunAI, aiReported: aiReported, isHailo: isHailo, aiRunBadge: aiRunBadge, aiSummary: aiSummary, aiNotice: aiNotice, CHIP_NAMES: CHIP_NAMES,
-        modelRows: modelRows, renderAIModels: renderAIModels, toggleClass: toggleClass,
+        modelRows: modelRows, renderAIModels: renderAIModels, toggleClass: toggleClass, chooseClass: chooseClass,
         confirm: confirmSheet, choose: choiceSheet, prompt: promptSheet,
         askNozzleDistance: askNozzleDistance,
         guardedFetch: guardedFetch, hold: hold, sprayNotice: sprayNotice, stepper: stepper, repeatPress: repeatPress, typeNumber: typeNumber,

@@ -101,6 +101,7 @@ try:
     from utils import spray_mode, unit_policy
     from utils import ai_capability, model_catalog
     from utils.paths import home_dir
+    from utils.detection_log import RunTrack
     from utils.gps_manager import GPSState, TrackRecorder, nrf91_command, nrf91_start_gps
     from utils.actuation import DEFAULT_OFFSET_CM, SpeedAverager, ActuationCalculator, speed_warning
     from version import SystemInfo, VERSION
@@ -481,6 +482,9 @@ class Owl:
         self._ai_inference_ms = None
         self._pending_ai_retry = False
         self._pending_detect_classes = None
+        self._pending_map_classes = None
+        self._class_check = None           # last result of _check_classes, and when
+        self._class_check_since = 0.0
         self._pending_lut_profile = None
         self._pending_lut_sensitivity = None
         # Driver paused recording (dashboard): session stays open, nothing saved
@@ -558,6 +562,8 @@ class Owl:
         # controller's tracks/): starts/stops with each recording session,
         # file lands inside the session dir so it ships in session ZIPs.
         self.track_recorder = TrackRecorder()
+        # Where the rig went while detecting, recording or not (for the map)
+        self.run_track = RunTrack(lambda: self.dash.device_id if self.dash else socket.gethostname())
 
         if self.gps_source in ('serial', 'nrf91'):
             # nrf91 = the nRF9151 modem on the production CM5 carrier (UART3,
@@ -1149,7 +1155,8 @@ class Owl:
         self._gog_confidence = self.config.getfloat('GreenOnGreen', 'confidence')
         detect_classes_str = self.config.get('GreenOnGreen', 'detect_classes', fallback='')
         self._detect_classes_list = [c.strip() for c in detect_classes_str.split(',') if c.strip()]
-        detect_classes = self._detect_classes_list or None
+        map_classes_str = self.config.get('GreenOnGreen', 'map_classes', fallback='')
+        self._map_classes_list = [c.strip() for c in map_classes_str.split(',') if c.strip()]
         actuation_mode = self.config.get('GreenOnGreen', 'actuation_mode', fallback='centre')
         min_detection_pixels = self.config.getint('GreenOnGreen', 'min_detection_pixels', fallback=50)
         _zone_tracking_warned = False
@@ -1167,6 +1174,7 @@ class Owl:
                 if algo in AI_ALGORITHMS:
                     # What the screens show as chosen, in this model's words
                     self._detect_classes_list = detector.named_classes(self._detect_classes_list)
+                    self._map_classes_list = detector.named_classes(self._map_classes_list)
                 return detector
             finally:
                 self._loop_busy = None
@@ -1281,6 +1289,7 @@ class Owl:
                     model_path=str(model_path or self._model_path),
                     confidence=self._gog_confidence,
                     detect_classes=current_classes,
+                    map_classes=self._map_classes_list or None,
                     tracking_enabled=self.tracking_enabled,
                     detection_persist_frames=self.detection_persist_frames,
                     tracker_params=tracker_params,
@@ -1291,6 +1300,7 @@ class Owl:
                     model_path=str(model_path or self._model_path),
                     confidence=self._gog_confidence,
                     detect_classes=current_classes,
+                    map_classes=self._map_classes_list or None,
                     hybrid_mode=True,
                     inference_resolution=self.inference_resolution,
                     crop_buffer_px=self.crop_buffer_px,
@@ -1683,6 +1693,17 @@ class Owl:
                         weed_detector.update_detect_classes(new_classes or None)
                     self.logger.info(f"detect_classes updated: {new_classes}")
 
+                # Live map_classes update
+                if self._pending_map_classes is not None:
+                    new_classes = self._pending_map_classes
+                    self._pending_map_classes = None
+                    self._map_classes_list = new_classes
+                    if weed_detector and hasattr(weed_detector, 'update_map_classes'):
+                        weed_detector.update_map_classes(new_classes or None)
+                    self.logger.info(f"map_classes updated: {new_classes}")
+
+                self._check_classes(weed_detector if algorithm in AI_ALGORITHMS else None, algorithm)
+
                 # Live crop buffer update (hybrid mode only)
                 if (algorithm == 'gog-hybrid'
                         and weed_detector
@@ -1726,24 +1747,27 @@ class Owl:
                                     'using centre-based actuation instead')
                                 _zone_tracking_warned = True
 
-                            # Apply class smoothing: filter to target classes using majority-vote
-                            if (self.tracking_enabled
-                                    and self._class_smoother
-                                    and weed_detector.last_track_ids):
-                                smoothed = self._class_smoother.update(
-                                    weed_detector.last_track_ids,
-                                    weed_detector.last_class_ids,
-                                    weed_detector.last_confidences,
-                                    frame_count=frame_count
-                                )
-                                target_ids = set(weed_detector._detect_class_ids or [])
-                                if target_ids:
+                            # Apply class smoothing: filter to target classes using majority-vote.
+                            # Track IDs mean this frame's boxes are every class, unfiltered,
+                            # even if the dashboard has just switched tracking off.
+                            if weed_detector.last_track_ids:
+                                if self._class_smoother:
+                                    smoothed = self._class_smoother.update(
+                                        weed_detector.last_track_ids,
+                                        weed_detector.last_class_ids,
+                                        weed_detector.last_confidences,
+                                        frame_count=frame_count
+                                    )
+                                else:
+                                    smoothed = dict(zip(weed_detector.last_track_ids,
+                                                        weed_detector.last_class_ids))
+                                if weed_detector._detect_class_ids is not None:
                                     filtered_boxes = []
                                     filtered_centres = []
                                     for tid, raw_box in zip(
                                             weed_detector.last_track_ids,
                                             weed_detector.last_raw_boxes):
-                                        if smoothed.get(tid, -1) in target_ids:
+                                        if weed_detector.acts_on(smoothed.get(tid, -1)):
                                             x, y, w, h = raw_box
                                             filtered_centres.append([x + w // 2, y + h // 2])
                                             filtered_boxes.append(raw_box)
@@ -1799,12 +1823,11 @@ class Owl:
                             and hasattr(weed_detector, 'get_lost_tracks')):
                         lost = weed_detector.get_lost_tracks(
                             max_age=self.detection_persist_frames)
-                        target_ids = set(weed_detector._detect_class_ids or [])
                         persisted_boxes = []
                         for lt in lost:
                             smoothed_cls = (self._class_smoother.get_class(lt['track_id'])
                                             if self._class_smoother else lt['cls'])
-                            if target_ids and smoothed_cls not in target_ids:
+                            if not weed_detector.acts_on(smoothed_cls):
                                 continue
                             x1, y1, x2, y2 = [int(v) for v in lt['xyxy']]
                             w, h = x2 - x1, y2 - y1
@@ -2144,6 +2167,8 @@ class Owl:
             # Flush the session GPS track
             if hasattr(self, 'track_recorder') and self.track_recorder.recording:
                 safe_stop(self.track_recorder, 'track recorder', fallback_to_terminate=False)
+            if hasattr(self, 'run_track'):
+                safe_stop(self.run_track, 'run track', fallback_to_terminate=False)
 
             # Stop status indicator
             if hasattr(self, 'status_indicator') and self.status_indicator:
@@ -2518,7 +2543,7 @@ class Owl:
 
     # Status LED blink count per spraying fault
     _FAULT_LED = {'camera_lost': 3, 'control_lost': 4, 'relay_stuck': 7, 'link_lost': 8,
-                  'ai_lost': 10, 'ai_unavailable': 10}
+                  'ai_lost': 10, 'ai_unavailable': 10, 'ai_classes': 10}
     # AI running on its CPU build because the Hailo stopped (not a fault)
     _AI_DEGRADED_LED = 10
 
@@ -2529,18 +2554,19 @@ class Owl:
         code = spray_mode.top_fault(self._faults)
         return self._faults.get(code) if code else None
 
-    def _fault(self, code, message, detection_possible):
+    def _fault(self, code, message, detection_possible, action=None):
         """A spraying fault. Always loud (log, LED, dashboard/app); then
         [System] on_error decides the nozzles (utils/spray_mode): 'off' ->
         nozzles off and the request cleared; 'on' -> blanket spray if
-        detection can no longer run, otherwise keep spot spraying. Safe from
+        detection can no longer run, otherwise keep spot spraying. `action`
+        names what on_error = on does when it is neither of those. Safe from
         any thread except a relay consumer (see _relay_stuck)."""
         if code in self._faults:
             return
         if code == 'link_lost':
             action = 'blanket_off' if self.on_error != 'on' else 'continue'
         elif self.on_error == 'on':
-            action = 'spot_spray' if detection_possible else 'blanket'
+            action = action or ('spot_spray' if detection_possible else 'blanket')
         else:
             action = 'nozzles_off'
         self._faults[code] = {'code': code, 'message': message, 'action': action,
@@ -2628,6 +2654,45 @@ class Owl:
             self._ai_slow_since = None
             if self._ai_status == 'slow':
                 self._set_ai_status('ok')
+
+    # Classes and model can change in either order (a profile, a rejoining
+    # OWL): a mismatch is a fault only once it has lasted this long. Nothing
+    # is sprayed meanwhile (GreenOnGreen.classes_unknown).
+    _CLASS_FAULT_AFTER_S = 2.0
+
+    def _check_classes(self, detector, algorithm):
+        """Compare the chosen classes with the model's, once per frame: a
+        fault when it has none of them, a warning when it lacks some.
+        detector: None unless an AI algorithm is running."""
+        missing = tuple(detector.missing_classes) if detector is not None else ()
+        unknown = bool(missing) and detector.classes_unknown
+        now = time.monotonic()
+        key = (missing, unknown, detector and tuple(detector.model.names.values()), algorithm)
+        if key != self._class_check:
+            self._class_check, self._class_check_since = key, now
+            self._clear_fault('ai_classes')
+            warning = None
+            if missing and not unknown:
+                chosen = [n for n in detector.named_classes(self._detect_classes_list)
+                          if n not in missing]
+                doing = 'Protecting as crop' if algorithm == 'gog-hybrid' else 'Acting on'
+                warning = (f"Not in the model {self._model_label()}: {', '.join(missing)}. "
+                           f"{doing}: {', '.join(chosen)}.")
+                self.logger.warning(f'[AI] {warning}')
+            if self.dash:
+                self.dash.state['class_warning'] = warning
+        if (unknown and 'ai_classes' not in self._faults
+                and now - self._class_check_since >= self._CLASS_FAULT_AFTER_S):
+            what = 'crop classes' if algorithm == 'gog-hybrid' else 'classes'
+            self._fault(
+                'ai_classes',
+                f"The model {self._model_label()} has none of the chosen {what} "
+                f"({', '.join(missing)}). Open AI models and choose from: "
+                f"{', '.join(detector.model.names.values())}",
+                detection_possible=True, action='no_targets')
+
+    def _model_label(self):
+        return self._ai_running[0].name if self._ai_running and self._ai_running[0] else 'in use'
 
     def _clear_ai_faults(self):
         for code in ('ai_lost', 'ai_unavailable'):
@@ -3298,6 +3363,8 @@ class Owl:
                 heading=self.gps_data.get('heading'),
                 altitude=self.gps_data.get('altitude'))
 
+        self.run_track.update(self._detection_enable, self.gps_data)
+
         # Spray timing once a second; system stats every 3 s. Stats used to
         # be gathered inside the detection loop, where psutil's sampling
         # interval and the vcgencmd call froze detection for ~130 ms.
@@ -3456,8 +3523,10 @@ class Owl:
                         self.gps_status_led.set_state(GPSLEDState.FIX)
                     # Copy — the stored payload must not grow keys. The MQTT
                     # handler keeps only known push sources (phone, browser).
+                    # Age = time since it arrived here + how old the fix
+                    # already was when the controller sent it.
                     return dict(gps, source=gps.get('source') or 'dashboard',
-                                age_s=round(max(age, 0.0), 1))
+                                age_s=round(max(age, 0.0) + max(gps.get('age_s') or 0.0, 0.0), 1))
                 else:
                     # Dashboard GPS is stale — phone disconnected or tab backgrounded
                     if self.gps_status_led:

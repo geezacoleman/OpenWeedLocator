@@ -44,12 +44,14 @@ class GreenOnGreen:
     def __init__(self, model_path='models', confidence=0.5, detect_classes=None,
                  hybrid_mode=False, inference_resolution=320, crop_buffer_px=20,
                  tracking_enabled=False, crop_stabilizer=None,
-                 detection_persist_frames=0, tracker_params=None):
+                 detection_persist_frames=0, tracker_params=None, map_classes=None):
         """
         Args:
             model_path: Path to NCNN model dir, .pt file, or parent dir containing models.
             confidence: Detection confidence threshold (0.0-1.0).
-            detect_classes: List of class names to detect (None = all).
+            detect_classes: List of class names to act on (None = all).
+            map_classes: List of class names to record on the map (None = the
+                same as detect_classes). A class only listed here is never acted on.
             hybrid_mode: If True, use YOLO for crop masking + GreenOnBrown for weed detection.
             inference_resolution: YOLO input resolution for hybrid mode (lower = faster).
             crop_buffer_px: Dilation buffer around detected crop in pixels (hybrid mode).
@@ -72,7 +74,11 @@ class GreenOnGreen:
         self.detection_mask = None  # Combined binary mask, set after inference (seg only)
 
         # Map class names to IDs after model is loaded
-        self._detect_class_ids = self._resolve_classes(detect_classes)
+        self._detect_names, self._map_names = detect_classes, map_classes
+        self._resolve_class_lists()
+        # Before the first track() call, so it runs ahead of the tracker's own
+        # callback and sees the detections the tracker is about to drop
+        self.model.add_callback('on_predict_postprocess_end', self._keep_raw_results)
 
         # Tracking state (ByteTrack via model.track())
         self.tracking_enabled = tracking_enabled
@@ -206,7 +212,8 @@ class GreenOnGreen:
                 for n in class_names]
 
     def _resolve_classes(self, class_names):
-        """Map class names to model class IDs. Returns None if all classes."""
+        """Map class names to model class IDs: None for all classes (no names
+        given), [] when none of the names are in this model."""
         if not class_names:
             return None
 
@@ -220,7 +227,83 @@ class GreenOnGreen:
                 logger.warning(f"Class '{name}' not found in model. "
                                f"Available: {list(self.model.names.values())}")
 
-        return ids if ids else None
+        return ids
+
+    # Two lists: classes acted on (_detect_class_ids; in hybrid, the crop to
+    # mask out) and classes recorded on the map (_map_class_ids). Only the
+    # first may reach an output or the crop mask.
+    #   _detect_class_ids  None = every class, [] = nothing (see classes_unknown)
+    #   _map_class_ids     None = not set: the same classes as acted on
+    hybrid_mode = False
+    _detect_names = None
+    _map_names = None
+    _detect_class_ids = None
+    _map_class_ids = None
+    _last_results = ()
+    _raw_results = ()
+
+    def _resolve_class_lists(self):
+        self._detect_class_ids = self._resolve_classes(self._detect_names)
+        self._map_class_ids = self._resolve_classes(self._map_names)
+
+    @property
+    def missing_classes(self):
+        """Names chosen to act on that this model does not have."""
+        known = {v.lower() for v in self.model.names.values()}
+        return [n for n in self.named_classes(self._detect_names or [])
+                if n.strip().lower() not in known]
+
+    @property
+    def classes_unknown(self):
+        """Classes were chosen and this model has none of them. inference()
+        then returns no detections, in hybrid too, where no crop could be
+        masked."""
+        return self._detect_class_ids is not None and not self._detect_class_ids
+
+    def _keep_raw_results(self, predictor):
+        self._raw_results = list(predictor.results)
+
+    def acts_on(self, class_id):
+        """Is this a class to act on (in hybrid: crop to mask out)?"""
+        return self._detect_class_ids is None or class_id in self._detect_class_ids
+
+    def maps(self, class_id):
+        """Is this a class to record on the map?"""
+        if self._map_class_ids is None:
+            # In hybrid the classes acted on are the crop, not what to map
+            return not self.hybrid_mode and self.acts_on(class_id)
+        return class_id in self._map_class_ids
+
+    @property
+    def _model_classes(self):
+        """The classes= filter for the model: both lists, or None for all."""
+        if self._detect_class_ids is None:
+            return None
+        return self._detect_class_ids + [i for i in self._map_class_ids or ()
+                                         if i not in self._detect_class_ids]
+
+    def _acting(self, result):
+        """The result with only the detections to act on."""
+        if self._detect_class_ids is None or not len(result.boxes):
+            return result
+        classes = result.boxes.cls
+        keep = [i for i in range(len(result.boxes)) if self.acts_on(int(classes[i]))]
+        return result if len(keep) == len(result.boxes) else result[keep]
+
+    def detections(self):
+        """Everything the model found on the last frame, acted on or not, as
+        dicts: cls, conf, box [x, y, w, h], track_id (None if untracked). For
+        the map, which reads it after the outputs are scheduled. Filter with
+        maps(); with tracking on, pass it the smoothed class."""
+        found = []
+        for result in self._last_results:
+            ids = result.boxes.id
+            for i, box in enumerate(result.boxes):
+                x1, y1, x2, y2 = map(int, box.xyxy[0])
+                found.append({'cls': int(box.cls[0]), 'conf': float(box.conf[0]),
+                              'box': [x1, y1, x2 - x1, y2 - y1],
+                              'track_id': int(ids[i]) if ids is not None and len(ids) else None})
+        return found
 
     def _build_dilate_kernel(self, px):
         """Build elliptical dilation kernel for crop buffer."""
@@ -392,6 +475,7 @@ class GreenOnGreen:
         self.last_raw_boxes = []
         self.last_class_ids = []
         self.last_confidences = []
+        self._last_results = self._raw_results = ()
         if self._crop_stabilizer:
             self._crop_stabilizer.reset()
         # Reset ByteTrack internal state
@@ -401,8 +485,15 @@ class GreenOnGreen:
 
     def update_detect_classes(self, class_names):
         """Hot-update detect_classes filter without reloading the model."""
-        self._detect_class_ids = self._resolve_classes(class_names)
+        self._detect_names = class_names
+        self._resolve_class_lists()
         logger.info(f'detect_classes updated: {class_names} -> IDs {self._detect_class_ids}')
+
+    def update_map_classes(self, class_names):
+        """Hot-update the classes recorded on the map."""
+        self._map_names = class_names
+        self._resolve_class_lists()
+        logger.info(f'map_classes updated: {class_names} -> IDs {self._map_class_ids}')
 
     @property
     def class_names(self):
@@ -452,7 +543,10 @@ class GreenOnGreen:
         # --- Pure GoG mode ---
         self.detection_mask = None  # Reset each frame
 
-        if self.tracking_enabled:
+        # Read once: the dashboard thread can switch tracking while the model
+        # runs, and one frame must be handled one way
+        tracking = self.tracking_enabled
+        if tracking:
             # Track ALL classes — ClassSmoother in owl.py does class filtering
             results = self.model.track(
                 source=image,
@@ -469,11 +563,12 @@ class GreenOnGreen:
             results = self.model.predict(
                 source=image,
                 conf=confidence,
-                classes=self._detect_class_ids,
+                classes=self._model_classes,
                 tracker=TRACKER_YAML,
                 verbose=False,
                 device='cpu'
             )
+        self._last_results = results
 
         boxes = []
         weed_centres = []
@@ -483,22 +578,18 @@ class GreenOnGreen:
         raw_confidences = []
 
         for result in results:
-            has_ids = (self.tracking_enabled
+            has_ids = (tracking
                        and result.boxes.id is not None
                        and len(result.boxes.id) > 0)
 
-            # Zero-track frames: ultralytics keeps the RAW unfiltered
-            # detections when ByteTrack returns no activated tracks
-            # (track.py: `if len(tracks) == 0: continue`). Since tracking
-            # mode runs without a classes= filter, non-target classes
-            # (e.g. crop) must be dropped here or they reach actuation.
-            if (self.tracking_enabled and not has_ids
-                    and self._detect_class_ids is not None
-                    and len(result.boxes) > 0):
-                keep = [j for j in range(len(result.boxes))
-                        if int(result.boxes.cls[j]) in self._detect_class_ids]
-                if len(keep) < len(result.boxes):
-                    result = result[keep]
+            # Classes only wanted for the map stop here. So does everything
+            # else not acted on (e.g. crop) on zero-track frames: ultralytics
+            # keeps the RAW detections when ByteTrack returns no activated
+            # tracks (track.py: `if len(tracks) == 0: continue`), and tracking
+            # mode runs without a classes= filter. Tracked frames are filtered
+            # in owl.py, by the smoothed class.
+            if not has_ids:
+                result = self._acting(result)
 
             # Process bounding boxes (works for both detect and segment)
             for i, box in enumerate(result.boxes):
@@ -517,8 +608,9 @@ class GreenOnGreen:
                 contours = [c.astype(np.int32).reshape(-1, 1, 2)
                             for c in result.masks.xy]
 
-                # Only build combined binary mask when zone actuation needs it
-                if build_mask:
+                # Only build combined binary mask when zone actuation needs it.
+                # Never from a tracked frame: that still holds every class.
+                if build_mask and not has_ids:
                     self.detection_mask = np.zeros(image.shape[:2], dtype=np.uint8)
                     cv2.drawContours(self.detection_mask, contours, -1, 255, -1)
 
@@ -545,7 +637,7 @@ class GreenOnGreen:
                 cls_id = int(result.boxes[i].cls[0]) if i < len(result.boxes) else 0
                 cls_name = self.model.names.get(cls_id, label)
 
-                has_track = (self.tracking_enabled and i < len(track_ids)
+                has_track = (tracking and i < len(track_ids)
                              and track_ids[i] is not None)
                 if has_track:
                     box_label = f'ID{track_ids[i]} {int(conf_val * 100)}% {cls_name}'
@@ -599,11 +691,13 @@ class GreenOnGreen:
         )
 
         # Step 2: YOLO inference on main thread (imgsz handles resize)
-        if self.tracking_enabled:
+        tracking = self.tracking_enabled      # read once, as in inference()
+        self._raw_results = ()
+        if tracking:
             results = self.model.track(
                 source=image,
                 conf=confidence,
-                classes=self._detect_class_ids,
+                classes=self._model_classes,
                 persist=True,
                 tracker=TRACKER_YAML,
                 **self._imgsz_kwargs,
@@ -615,15 +709,19 @@ class GreenOnGreen:
             results = self.model.predict(
                 source=image,
                 conf=confidence,
-                classes=self._detect_class_ids,
+                classes=self._model_classes,
                 tracker=TRACKER_YAML,
                 **self._imgsz_kwargs,
                 verbose=False,
                 device='cpu'
             )
 
+        # A mapped class that is not crop (a rock) must not be masked as crop
+        self._last_results = results
+        results = [self._acting(result) for result in results]
+
         # Step 3: Build crop mask at full resolution
-        if self.tracking_enabled and self._crop_stabilizer:
+        if tracking and self._crop_stabilizer:
             # Feed tracked crop detections to stabilizer for temporal persistence
             crop_track_ids = []
             crop_boxes_xyxy = []
@@ -662,12 +760,21 @@ class GreenOnGreen:
                 max_age=persist if persist > 0
                 else (self._crop_stabilizer.max_age if self._crop_stabilizer else 3))
             for lc in lost_crops:
+                if not self.acts_on(lc['cls']):
+                    continue
                 x1, y1, x2, y2 = [max(0, int(v)) for v in lc['xyxy']]
                 x2, y2 = min(w_full, x2), min(h_full, y2)
                 if x2 > x1 and y2 > y1:
                     crop_mask[y1:y2, x1:x2] = 255
         else:
             crop_mask = self._build_crop_mask(results, h_full, w_full)
+
+        # While anything is tracked, a plant is left out of the results until
+        # its second frame. Crop is masked from its first.
+        untracked = [self._acting(raw) for raw, kept in zip(self._raw_results, self._last_results)
+                     if len(raw.boxes) > len(kept.boxes)]
+        if untracked:
+            crop_mask |= self._build_crop_mask(untracked, h_full, w_full)
 
         # Step 4: Dilate crop mask by buffer
         crop_mask_undilated = crop_mask.copy() if show_display else None
@@ -681,7 +788,7 @@ class GreenOnGreen:
         from utils.greenonbrown import MAX_DETECTIONS
         filtered_boxes = []
         filtered_centres = []
-        for i, centre in enumerate(weed_centres):
+        for i, centre in enumerate(() if self.classes_unknown else weed_centres):
             cx, cy = centre
             if 0 <= cy < h_full and 0 <= cx < w_full:
                 if crop_mask[cy, cx] == 0:  # Not in crop zone

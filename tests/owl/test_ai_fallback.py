@@ -157,6 +157,9 @@ class FlakyModel:
     def __init__(self, path, task=None, fail=False):
         self.path, self.fail = str(path), fail
 
+    def add_callback(self, event, func):
+        pass
+
     def predict(self, **_kw):
         if self.fail:
             raise RuntimeError('HAILO_FW_CONTROL failed with 19')

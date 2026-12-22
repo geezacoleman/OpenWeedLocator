@@ -412,6 +412,7 @@ const Shell = (function () {
         nozzles_off: 'Outputs are off.', blanket: 'All outputs on while detection is on.',
         spot_spray: 'Detection continues.', blanket_off: 'Outputs follow detection again.',
         continue: 'Detection continues.',
+        no_targets: 'Detection switches no outputs until this is fixed.',
     };
     function renderNotices(scoped) {
         const U = UI();
@@ -437,6 +438,7 @@ const Shell = (function () {
             if (stopped) out.push(U.notice('warn', '<b>' + U.esc(who(o) + stopped) + '</b>'));
             if (o.controller_notice) out.push(U.notice('bad', '<b>' + U.esc(who(o) + o.controller_notice) + '.</b> Check its connection.'));
             if (o.algorithm_error) out.push(U.notice('bad', '<b>' + U.esc(who(o)) + 'Detection could not start.</b> ' + U.esc(o.algorithm_error)));
+            if (o.class_warning) out.push(U.notice('warn', '<b>' + U.esc(who(o)) + 'Check the classes.</b> ' + U.esc(o.class_warning)));
             const aiNote = U.aiNotice(o, who(o), o._id);
             if (aiNote) out.push(aiNote);
             if (o.speed_warning) out.push(U.notice('warn', '<b>' + U.esc(who(o)) + 'Slow down.</b> ' + U.esc(o.speed_warning)));
@@ -565,8 +567,9 @@ const Shell = (function () {
             const upd = ((fleetUpdate || {}).devices || {})[id];
             U.renderAIModels(el, o, {
                 setModel: (name) => { sendCommand(id, 'set_model', name); showToast('Loading ' + name + ' on ' + owlName(id), 'info'); },
-                toggleClass: (name, all) => {
-                    const list = U.toggleClass(picked || o.detect_classes || [], name, all);
+                toggleClass: async (name, all) => {
+                    const list = await U.chooseClass(picked || o.detect_classes || [], name, all, o.algorithm);
+                    if (!list) return;
                     aiPicked[id] = { list: list, at: Date.now() };
                     renderAIPanel();
                     clearTimeout(aiPicked[id].timer);

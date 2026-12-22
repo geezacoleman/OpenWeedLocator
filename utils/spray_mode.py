@@ -59,6 +59,7 @@ REASON_TEXT = {
     'fault:relay_stuck': 'Relay fault',
     'fault:ai_lost': 'AI fault',
     'fault:ai_unavailable': 'AI could not start',
+    'fault:ai_classes': 'Chosen classes are not in the model',
     'setup_finished': 'Setup finished',
 }
 
@@ -121,7 +122,7 @@ def resolve(inputs):
 
 # Status LED priority: the most urgent active fault is the one that flashes
 FAULT_PRIORITY = ('relay_stuck', 'camera_lost', 'ai_lost', 'ai_unavailable',
-                  'control_lost', 'link_lost')
+                  'ai_classes', 'control_lost', 'link_lost')
 
 
 def _first(faults):

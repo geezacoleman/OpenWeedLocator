@@ -215,8 +215,9 @@ class TestClassResolution:
         from utils.greenongreen import GreenOnGreen
         gog = GreenOnGreen(model_path=str(tmp_path), detect_classes=['nonexistent'])
 
-        # All invalid -> returns None (detect all)
-        assert gog._detect_class_ids is None
+        assert gog._detect_class_ids == []
+        assert gog.classes_unknown
+        assert gog.missing_classes == ['nonexistent']
 
     @patch('utils.greenongreen.YOLO')
     def test_resolve_empty_list(self, mock_yolo_cls, tmp_path):
@@ -1171,3 +1172,187 @@ def test_pt_class_names_are_in_class_order(mock_yolo_cls):
     from utils.greenongreen import pt_class_names
     mock_yolo_cls.return_value.names = {1: 'crop', 0: 'weed'}
     assert pt_class_names('weeds.pt') == ['weed', 'crop']
+
+
+ROCK = 2
+ROCKY = {0: 'weed', 1: 'crop', 2: 'rock'}
+
+
+class TestMapClasses:
+    """map_classes: classes recorded on the map. Only detect_classes may come
+    back from inference() or reach the crop mask."""
+
+    FRAME = np.zeros((240, 320, 3), dtype=np.uint8)
+    ROWS = [box(10, 10, 50, 50, WEED), box(60, 10, 90, 40, CROP), box(100, 100, 200, 200, ROCK)]
+
+    def gog(self, monkeypatch, tmp_path, results, names=ROCKY, **kwargs):
+        model = fake_yolo.Model([results], names=names)
+        return build(monkeypatch, tmp_path, model, **kwargs), model
+
+    @pytest.mark.parametrize('tracking', [False, True])
+    def test_a_map_only_class_is_seen_but_not_returned(self, monkeypatch, tmp_path, tracking):
+        gog, model = self.gog(monkeypatch, tmp_path, Results(self.ROWS), tracking_enabled=tracking,
+                              detect_classes=['weed'], map_classes=['weed', 'rock'])
+        _, boxes, centres, _ = gog.inference(self.FRAME)
+        assert boxes == [[10, 10, 40, 40]] and centres == [[30, 30]]
+        assert [d['cls'] for d in gog.detections() if gog.maps(d['cls'])] == [WEED, ROCK]
+        if not tracking:
+            assert model.calls[0][1]['classes'] == [WEED, ROCK]
+
+    def test_detections_carry_what_the_map_needs(self, monkeypatch, tmp_path):
+        gog, _ = self.gog(monkeypatch, tmp_path, Results(self.ROWS, ids=[4, 5, 6]),
+                          tracking_enabled=True, detect_classes=['weed'], map_classes=['rock'])
+        assert gog.detections() == []
+        gog.inference(self.FRAME)
+        rock = gog.detections()[2]
+        assert rock == {'cls': ROCK, 'conf': pytest.approx(0.9), 'box': [100, 100, 100, 100],
+                        'track_id': 6}
+        gog.reset_tracker()
+        assert gog.detections() == []
+
+    def test_the_zone_mask_leaves_out_a_map_only_class(self, monkeypatch, tmp_path):
+        outlines = [[(x1, y1), (x2, y1), (x2, y2), (x1, y2)] for (x1, y1, x2, y2), _, _ in self.ROWS]
+        gog, _ = self.gog(monkeypatch, tmp_path, Results(self.ROWS, polygons=outlines),
+                          detect_classes=['weed'], map_classes=['rock'])
+        gog.inference(self.FRAME, build_mask=True)
+        assert gog.detection_mask[30, 30] == 255
+        assert gog.detection_mask[150, 150] == 0
+
+    @pytest.mark.parametrize('detect, maps, model_classes, mapped', [
+        (None, None, None, [WEED, CROP, ROCK]),          # neither set: every class
+        (['weed'], None, [WEED], [WEED]),                # not set = same as acted on
+        (['weed'], ['rock', 'weed'], [WEED, ROCK], [WEED, ROCK]),
+        (['weed'], ['ROCK'], [WEED, ROCK], [ROCK]),      # act without mapping
+        (None, ['rock'], None, [ROCK]),
+        (['weed'], ['gate'], [WEED], []),                # not in this model
+    ])
+    def test_which_classes_are_asked_for_and_mapped(
+            self, monkeypatch, tmp_path, detect, maps, model_classes, mapped):
+        gog, model = self.gog(monkeypatch, tmp_path, Results(), detect_classes=detect,
+                              map_classes=maps)
+        gog.inference(self.FRAME)
+        assert model.calls[0][1]['classes'] == model_classes
+        assert [c for c in ROCKY if gog.maps(c)] == mapped
+
+    @pytest.mark.parametrize('tracking', [False, True])
+    def test_a_model_with_none_of_the_chosen_classes_acts_on_nothing(
+            self, monkeypatch, tmp_path, tracking):
+        gog, _ = self.gog(monkeypatch, tmp_path, Results(self.ROWS), tracking_enabled=tracking,
+                          detect_classes=['ryegrass'], map_classes=['rock'])
+        assert gog.classes_unknown and gog.missing_classes == ['ryegrass']
+        assert gog.inference(self.FRAME)[1] == []
+        assert [c for c in ROCKY if gog.maps(c)] == [ROCK]
+        gog.update_map_classes(None)
+        assert gog.inference(self.FRAME)[1] == []
+
+    def test_a_model_with_some_of_the_chosen_classes_acts_on_those(self, monkeypatch, tmp_path):
+        gog, _ = self.gog(monkeypatch, tmp_path, Results(self.ROWS),
+                          detect_classes=['ryegrass', 'Weed', 'class 2'])
+        assert not gog.classes_unknown and gog.missing_classes == ['ryegrass']
+        assert gog.inference(self.FRAME)[1] == [[10, 10, 40, 40], [100, 100, 100, 100]]
+
+    def test_no_classes_chosen_is_every_class_and_never_unknown(self, monkeypatch, tmp_path):
+        gog, _ = self.gog(monkeypatch, tmp_path, Results(self.ROWS))
+        assert not gog.classes_unknown and gog.missing_classes == []
+        assert len(gog.inference(self.FRAME)[1]) == 3
+
+    def test_live_changes_to_either_list(self, monkeypatch, tmp_path):
+        gog, _ = self.gog(monkeypatch, tmp_path, Results(self.ROWS))
+        assert len(gog.inference(self.FRAME)[1]) == 3
+        gog.update_map_classes(['rock'])
+        gog.update_detect_classes(['weed'])
+        assert gog.inference(self.FRAME)[1] == [[10, 10, 40, 40]]
+        gog.update_detect_classes(['weed', 'rock'])
+        assert gog.inference(self.FRAME)[1] == [[10, 10, 40, 40], [100, 100, 100, 100]]
+
+    @pytest.mark.parametrize('tracking', [False, True])
+    def test_tracking_switched_off_while_the_model_runs(self, monkeypatch, tmp_path, tracking):
+        """The dashboard thread flips the flag mid-frame. That frame was run
+        without a class filter, so its boxes must still be filtered."""
+        gog = None
+
+        def frames(image):
+            gog.tracking_enabled = not tracking
+            return Results(self.ROWS)
+
+        model = fake_yolo.Model(frames, names=ROCKY)
+        gog = build(monkeypatch, tmp_path, model, tracking_enabled=tracking,
+                    detect_classes=['weed'], map_classes=['rock'])
+        assert gog.inference(self.FRAME)[1] == [[10, 10, 40, 40]]
+
+
+class TestHybridMapClasses:
+    """Hybrid: detect_classes is the crop. A rock that is only mapped must not
+    be masked as crop, or weeds beside it would be left."""
+
+    CROP_AT, ROCK_AT = (60, 60), (150, 150)
+    ROWS = [box(20, 20, 100, 100, CROP), box(100, 100, 200, 200, ROCK)]
+
+    @pytest.mark.parametrize('ids, stabilised', [(None, False), (None, True), ([1, 2], True)])
+    def test_a_mapped_rock_is_not_crop(self, monkeypatch, tmp_path, ids, stabilised):
+        from utils.tracker import CropMaskStabilizer
+        lost = [fake_yolo.LostTrack(8, (240, 20, 300, 80), ROCK, end_frame=9),
+                fake_yolo.LostTrack(9, (240, 160, 300, 220), CROP, end_frame=9)] if ids else []
+        model = fake_yolo.Model([Results(self.ROWS, ids=ids)], names=ROCKY,
+                                tracker=fake_yolo.Tracker(frame_id=10, lost=lost))
+        gog = build(monkeypatch, tmp_path, model, hybrid_mode=True, crop_buffer_px=0,
+                    tracking_enabled=stabilised,
+                    crop_stabilizer=CropMaskStabilizer(max_age=3) if stabilised else None,
+                    detect_classes=['crop'], map_classes=['rock'])
+        weeds = [self.CROP_AT, self.ROCK_AT] + ([(270, 50), (270, 190)] if ids else [])
+        centres = sorted(gog.inference(paddock(*weeds))[2])
+        assert centres == [list(self.ROCK_AT)] + ([[270, 50]] if ids else [])
+        assert model.calls[0][1]['classes'] == [CROP, ROCK]
+        assert [d['cls'] for d in gog.detections() if gog.maps(d['cls'])] == [ROCK]
+
+    def test_the_crop_is_not_mapped_unless_asked(self, monkeypatch, tmp_path):
+        model = fake_yolo.Model([Results(self.ROWS)], names=ROCKY)
+        gog = build(monkeypatch, tmp_path, model, hybrid_mode=True, detect_classes=['crop'])
+        assert not any(gog.maps(c) for c in ROCKY)
+
+    def test_no_weeds_are_returned_when_the_model_does_not_know_the_crop(self, monkeypatch, tmp_path):
+        model = fake_yolo.Model([Results()], names=ROCKY)
+        gog = build(monkeypatch, tmp_path, model, hybrid_mode=True, detect_classes=['wheat'])
+        assert gog.inference(paddock(self.CROP_AT, self.ROCK_AT))[2] == []
+
+
+class TestHybridNewCrop:
+    """With tracking on, ultralytics leaves a plant out of the results on the
+    frame it first appears if anything else is already tracked."""
+
+    NEW_CROP, WEED_AT = (60, 60), (300, 250)
+    TRACKED = box(100, 100, 200, 200, ROCK)
+    APPEARED = box(20, 20, 100, 100, CROP)
+
+    @pytest.mark.parametrize('stabilised', [True, False])
+    @pytest.mark.parametrize('already_tracked', [ROCK, CROP])
+    def test_new_crop_is_masked_from_its_first_frame(
+            self, monkeypatch, tmp_path, already_tracked, stabilised):
+        from utils.tracker import CropMaskStabilizer
+        old = box(100, 100, 200, 200, already_tracked)
+        frames = [Results([old], ids=[1]),
+                  Results([old], ids=[1], raw=Results([old, self.APPEARED])),
+                  Results([old, self.APPEARED], ids=[1, 2])]
+        gog = build(monkeypatch, tmp_path, fake_yolo.Model(frames, names=ROCKY), hybrid_mode=True,
+                    crop_buffer_px=0, tracking_enabled=True,
+                    crop_stabilizer=CropMaskStabilizer(max_age=3) if stabilised else None,
+                    detect_classes=['crop'], map_classes=['rock'])
+        gog.inference(paddock())
+        for _ in range(2):
+            assert gog.inference(paddock(self.NEW_CROP, self.WEED_AT))[2] == [list(self.WEED_AT)]
+
+    def test_a_new_rock_is_still_not_crop(self, monkeypatch, tmp_path):
+        frames = [Results([self.APPEARED], ids=[1], raw=Results([self.APPEARED, self.TRACKED]))]
+        gog = build(monkeypatch, tmp_path, fake_yolo.Model(frames, names=ROCKY), hybrid_mode=True,
+                    crop_buffer_px=0, tracking_enabled=True, detect_classes=['crop'],
+                    map_classes=['rock'])
+        assert gog.inference(paddock((150, 150)))[2] == [[150, 150]]
+
+    def test_a_frame_without_tracking_does_not_reuse_an_old_one(self, monkeypatch, tmp_path):
+        frames = [Results([self.TRACKED], ids=[1], raw=Results([self.TRACKED, self.APPEARED])),
+                  Results()]
+        gog = build(monkeypatch, tmp_path, fake_yolo.Model(frames, names=ROCKY), hybrid_mode=True,
+                    crop_buffer_px=0, tracking_enabled=True, detect_classes=['crop'])
+        gog.inference(paddock())
+        gog.tracking_enabled = False
+        assert gog.inference(paddock(self.NEW_CROP))[2] == [list(self.NEW_CROP)]

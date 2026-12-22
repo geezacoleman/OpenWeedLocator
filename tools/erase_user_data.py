@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Whole directories of the owner's data inside the OWL folder. Files the
 # software ships in them (KEPT_NAMES) stay.
-DATA_DIRS = ('downloads', 'uploads', 'models', 'logs', 'owl_data',
+DATA_DIRS = ('maps', 'downloads', 'uploads', 'models', 'logs', 'owl_data',
              'agent/widgets', 'agent/sessions',
              'controller/networked/tracks', 'config/lut_profiles')
 KEPT_NAMES = {'README.md', 'labels.txt', '.gitignore', '.gitkeep'}

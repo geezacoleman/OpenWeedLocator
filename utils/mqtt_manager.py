@@ -144,6 +144,15 @@ def parse_cloud_policy(payload):
     return policy
 
 
+def _class_list(raw):
+    """Class names from a command: a list, or a comma-separated string."""
+    if isinstance(raw, str):
+        raw = raw.split(',')
+    elif not isinstance(raw, list):
+        raw = []
+    return [str(c).strip() for c in raw if str(c).strip()]
+
+
 # Who pushed a position over /api/update_gps -> owl/gps. Anything else (an
 # older app, a hand-made post) is reported as the generic 'dashboard'.
 GPS_PUSH_SOURCES = ('phone', 'browser')
@@ -625,6 +634,8 @@ class OWLMQTTPublisher:
             'algorithm': 'exhsv',
             'algorithm_pending': None,
             'algorithm_error': None,
+            # Some of the chosen classes are not in the model (None = fine)
+            'class_warning': None,
             'model_available': False,
             # The last set_run_on / delete_model and how it ended (None = none yet)
             'model_action': None,
@@ -649,6 +660,7 @@ class OWLMQTTPublisher:
             'available_models': [],
             'model_classes': {},
             'detect_classes': [],
+            'map_classes': [],
             # GreenOnBrown parameters (will be populated on first update)
             'exg_min': None,
             'exg_max': None,
@@ -943,6 +955,7 @@ class OWLMQTTPublisher:
             # AI tab: available models, current model, class names
             self.state['available_models'] = self._list_available_models()
             self.state['detect_classes'] = getattr(self.owl_instance, '_detect_classes_list', [])
+            self.state['map_classes'] = getattr(self.owl_instance, '_map_classes_list', [])
             gog = getattr(self.owl_instance, '_gog_detector', None)
             # Use pending model name if OWL hasn't processed the swap yet,
             # so the dashboard dropdown doesn't snap back to the old model.
@@ -1405,14 +1418,17 @@ class OWLMQTTPublisher:
                 except (ValueError, TypeError) as e:
                     self.logger.error(f"Invalid crop_buffer value: {e}")
 
+            elif action == 'set_map_classes':
+                class_list = _class_list(command.get('value', []))
+                if self.owl_instance:
+                    self.owl_instance._pending_map_classes = class_list
+                    self._keep('GreenOnGreen', 'map_classes', ', '.join(class_list))
+                self.state['map_classes'] = class_list
+                self.logger.info(f"map_classes queued: {class_list}")
+                self._publish_state()
+
             elif action == 'set_detect_classes':
-                raw = command.get('value', [])
-                if isinstance(raw, str):
-                    class_list = [c.strip() for c in raw.split(',') if c.strip()]
-                elif isinstance(raw, list):
-                    class_list = [str(c).strip() for c in raw if str(c).strip()]
-                else:
-                    class_list = []
+                class_list = _class_list(command.get('value', []))
                 if self.owl_instance:
                     self.owl_instance._pending_detect_classes = class_list
                     self._keep('GreenOnGreen', 'detect_classes', ', '.join(class_list))
@@ -3976,7 +3992,7 @@ class OWLMQTTPublisher:
         payload = dict(gps_data)
         try:
             for key in ('latitude', 'longitude', 'accuracy', 'altitude',
-                        'speed_kmh', 'heading', 'timestamp'):
+                        'speed_kmh', 'heading', 'timestamp', 'hdop', 'age_s'):
                 if payload.get(key) is not None:
                     payload[key] = float(payload[key])
         except (TypeError, ValueError):
@@ -4175,6 +4191,9 @@ class OWLMQTTPublisher:
                 self.state['detect_classes'] = pending
             else:
                 self.state['detect_classes'] = getattr(self.owl_instance, '_detect_classes_list', [])
+            pending = getattr(self.owl_instance, '_pending_map_classes', None)
+            self.state['map_classes'] = (pending if pending is not None else
+                                         getattr(self.owl_instance, '_map_classes_list', []))
             self.state['available_models'] = self._list_available_models()
 
     def _publish_state(self):

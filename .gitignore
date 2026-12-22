@@ -182,6 +182,9 @@ uploads/lut_profiles/
 # OWL collected images (created during detection/recording)
 owl_data/
 
+# Detection runs and maps (utils/detection_log.py)
+/maps/
+
 # OWL non-template log files, including RotatingFileHandler backups
 owl.jsonl
 logs/*.jsonl.[0-9]*

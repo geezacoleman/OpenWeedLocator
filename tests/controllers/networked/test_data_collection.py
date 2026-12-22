@@ -1058,3 +1058,13 @@ class TestFleetModel:
         ctrl._push_desired_state('owl-1')
         actions = [json.loads(c.args[1])['action'] for c in ctrl.mqtt_client.publish.call_args_list]
         assert actions.index('set_recording_paused') > actions.index('set_image_sample_enable')
+
+    def test_map_and_act_classes_are_pushed_to_a_rejoining_owl(self, tmp_path):
+        _, ctrl = self.make(tmp_path)
+        ctrl.send_command('all', 'set_detect_classes', ['weed'])
+        ctrl.send_command('all', 'set_map_classes', ['weed', 'rock'])
+        ctrl.mqtt_client.publish.reset_mock()
+        ctrl._push_desired_state('owl-1')
+        sent = [json.loads(c.args[1]) for c in ctrl.mqtt_client.publish.call_args_list]
+        assert {'action': 'set_map_classes', 'value': ['weed', 'rock']} in sent
+        assert {'action': 'set_detect_classes', 'value': ['weed']} in sent

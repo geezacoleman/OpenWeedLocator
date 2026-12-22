@@ -83,6 +83,7 @@ def unit(tmp_path):
     put(home / 'owl_images' / '20261101' / 'field_7' / 'session_metadata.json')
     put(home / 'owl_images' / '20261101' / 'field_7' / 'track_1.geojson')
     put(repo / 'downloads' / 'field_7_coverage.pdf')
+    put(repo / 'maps' / 'runs' / '20261101_s101500_owl-1_ab12' / 'track.jsonl')
     put(repo / 'controller' / 'networked' / 'tracks' / 'track_2.geojson')
     put(repo / 'models' / 'ryegrass.pt')
     put(repo / 'models' / 'ryegrass_ncnn_model' / 'model.ncnn.bin')
@@ -125,7 +126,7 @@ def test_nothing_of_the_owner_is_left(unit):
     result = unit.erase()
     assert result['stuck'] == []
     left = files(unit.home)
-    for gone in ('owl_images/20261101', 'downloads/field_7', 'tracks/track_2', 'ryegrass', 'thistle',
+    for gone in ('owl_images/20261101', 'downloads/field_7', 'maps/runs/2026', 'tracks/track_2', 'ryegrass', 'thistle',
                  'paddock', 'wheat_', 'config_autosave', 'active_config', 'fleet.json', '.bak',
                  'logs/', 'agent/sessions/', 'agent/widgets/', '.owl/cloud/', 'owl_setup.log',
                  'owl_diag', '.bash_history'):

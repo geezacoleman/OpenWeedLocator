@@ -399,6 +399,16 @@ class TestSetDetectClasses:
         assert mqtt_publisher.state['detect_classes'] == []
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize('value, expected', [
+    (['weed', 'rock'], ['weed', 'rock']), ('weed, rock,', ['weed', 'rock']), ([], []), (None, [])])
+def test_set_map_classes_leaves_the_classes_acted_on_alone(mqtt_publisher, mock_owl, value, expected):
+    mqtt_publisher._handle_command({'action': 'set_map_classes', 'value': value})
+    assert mock_owl._pending_map_classes == expected
+    assert mqtt_publisher.state['map_classes'] == expected
+    assert mock_owl._pending_detect_classes is None
+
+
 # ---------------------------------------------------------------------------
 # set_model
 # ---------------------------------------------------------------------------

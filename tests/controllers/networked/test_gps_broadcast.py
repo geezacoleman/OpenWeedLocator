@@ -72,9 +72,10 @@ class TestGPSBroadcast:
         payload = _gps_publishes(ctrl)['owl/owl-1/gps']
         assert payload['latitude'] == pytest.approx(-33.7853)
         assert payload['longitude'] == pytest.approx(151.1234)
-        # 'accuracy' mirrors hdop for compatibility with the browser-GPS payload shape
-        assert payload['accuracy'] == pytest.approx(0.8)
+        # HDOP has no unit; 'accuracy' is metres
+        assert 'accuracy' not in payload
         assert payload['hdop'] == pytest.approx(0.8)
+        assert payload['age_s'] == pytest.approx(0.2)
         assert payload['altitude'] == pytest.approx(51.2)
         assert payload['speed_kmh'] == pytest.approx(7.2)
         assert payload['heading'] == pytest.approx(90.0)
@@ -82,6 +83,14 @@ class TestGPSBroadcast:
         assert payload['utc_time'] == '012345.00'
         assert payload['utc_date'] == '110626'
         assert payload['timestamp'] >= before
+
+    def test_accuracy_in_metres_is_sent_when_the_receiver_reports_it(self, tmp_path, monkeypatch):
+        ctrl = _make_controller(tmp_path, monkeypatch)
+        ctrl._broadcast_gps_to_owls(dict(VALID_FIX, accuracy_m=2.4, fix_quality=4))
+        payload = _gps_publishes(ctrl)['owl/owl-1/gps']
+        assert payload['accuracy'] == pytest.approx(2.4)
+        assert payload['hdop'] == pytest.approx(0.8)
+        assert payload['fix_quality'] == 4
 
     def test_optional_none_fields_omitted(self, tmp_path, monkeypatch):
         """A bare RMC-only fix must not invent hdop/altitude/etc."""

@@ -582,7 +582,7 @@ class ConfigValidator:
         },
         'GreenOnGreen': {
             'required_keys': {'model_path', 'confidence'},
-            'optional_keys': {'detect_classes', 'actuation_mode', 'min_detection_pixels',
+            'optional_keys': {'detect_classes', 'map_classes', 'actuation_mode', 'min_detection_pixels',
                             'inference_resolution', 'crop_buffer_px',
                             # run_on: auto | hailo | cpu (string key, optional_keys only)
                             'run_on', 'model_storage_gb'}

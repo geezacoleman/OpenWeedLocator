@@ -69,7 +69,8 @@ const CONFIG_FIELD_DEFS = {
     'GreenOnGreen': {
         'model_path': { type: 'text', help: 'models (pick automatically), or one model: models/weeds-v3' },
         'confidence': { type: 'number', step: 0.05, min: 0.1, max: 1.0, help: 'Detection confidence threshold' },
-        'detect_classes': { type: 'text', help: 'Classes to detect (comma-separated names, empty = all)' },
+        'detect_classes': { type: 'text', help: 'Classes to detect (comma-separated names, empty = all). They must be classes the model has' },
+        'map_classes': { type: 'text', help: 'Classes to record on the map (comma-separated names, empty = same as detect_classes). A class only listed here never switches an output' },
         'actuation_mode': { type: 'select', options: ['centre', 'zone'], help: 'centre = box centre, zone = mask pixel coverage per lane' },
         'min_detection_pixels': { type: 'number', min: 1, max: 10000, help: 'Min weed pixels in lane to trigger relay (zone mode only)' },
         'inference_resolution': { type: 'number', min: 160, max: 1280, help: 'YOLO input resolution (lower = faster)' },

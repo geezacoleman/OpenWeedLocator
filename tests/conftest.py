@@ -349,6 +349,8 @@ def mock_owl(tmp_config_dir):
     owl._gog_detector = None
     owl._model_path = 'models'
     owl._detect_classes_list = []
+    owl._pending_map_classes = None
+    owl._map_classes_list = []
 
     # Tracking state — must be real values so state dict is JSON-serialisable
     owl.tracking_enabled = False

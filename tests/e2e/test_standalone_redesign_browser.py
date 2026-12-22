@@ -191,6 +191,55 @@ def check_models(browser, problems):
     STATE.update(before)
 
 
+def check_last_class(browser, problems):
+    """Turning the last class off means every class: ask first."""
+    before = dict(STATE)
+    STATE.update(algorithm='gog', current_model='weeds.pt', detect_classes=['ryegrass', 'Weed'],
+                 model_classes={'0': 'weed', '1': 'crop'}, class_warning='Not in the model weeds: ryegrass. '
+                 'Acting on: weed.')
+    page = browser.new_page(viewport={'width': 1024, 'height': 600})
+    page.goto(BASE_URL + '/')
+    page.wait_for_function("document.getElementById('stateText').textContent !== 'Connecting'")
+    page.wait_for_function("document.getElementById('fieldNotices').textContent.includes('Check the classes')")
+    page.click('#mainNav [data-view="settings"]')
+    page.click('.ou-side [data-panel="ai"]')
+    page.wait_for_selector('[data-cls="weed"].on')
+
+    def sent():
+        page.wait_for_timeout(900)
+        calls = [c.kwargs.get('value') for c in FAKE['mqtt']._send_command.call_args_list
+                 if c.args[:1] == ('set_detect_classes',)]
+        FAKE['mqtt']._send_command.reset_mock()
+        return calls
+
+    sent()
+    page.click('[data-cls="weed"]')
+    page.wait_for_selector('.ou-modal')
+    shot(page, 'last_class')
+    if 'crop included' not in page.inner_text('.ou-modal'):
+        problems.append('last class: the question does not say what happens')
+    page.click('.ou-modal [data-a="no"]')
+    if sent() != [] or not page.is_visible('[data-cls="weed"].on'):
+        problems.append('last class: Go back changed the classes')
+    page.click('[data-cls="weed"]')
+    page.click('.ou-modal [data-a="yes"]')
+    calls = sent()
+    if calls != [[]]:
+        problems.append(f'last class: Act on everything sent {calls}')
+    page.reload()
+    page.wait_for_function("document.getElementById('stateText').textContent !== 'Connecting'")
+    page.click('#mainNav [data-view="settings"]')
+    page.click('.ou-side [data-panel="ai"]')
+    page.wait_for_selector('[data-cls="weed"].on')
+    page.click('[data-cls="crop"]')
+    calls = sent()
+    if page.query_selector('.ou-modal') or calls != [[]]:
+        problems.append(f'turning a second class on asked, or sent {calls}')
+    page.close()
+    STATE.clear()
+    STATE.update(before)
+
+
 def check_start_answer(browser, problems):
     """Start and All outputs on say what the OWL did with the request, not
     that it was sent."""
@@ -434,6 +483,7 @@ def run_checks():
         if errors:
             problems.append(f'narrow: JS errors {errors}')
         check_models(browser, problems)
+        check_last_class(browser, problems)
         check_start_answer(browser, problems)
         browser.close()
 

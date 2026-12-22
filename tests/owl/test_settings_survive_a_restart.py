@@ -119,6 +119,8 @@ SETTINGS = [
     ('crop buffer', '/api/config/crop_buffer', {'value': 33}, threshold('crop_buffer_px'), 33),
     ('AI classes', '/api/ai/set_detect_classes', {'classes': ['ryegrass', 'wild oats']},
      section('GreenOnGreen', 'detect_classes'), 'ryegrass, wild oats'),
+    ('map classes', '/api/ai/set_map_classes', {'classes': ['ryegrass', 'rock']},
+     section('GreenOnGreen', 'map_classes'), 'ryegrass, rock'),
     ('tracking', '/api/tracking/set', {'value': True}, threshold('tracking_enabled'), True),
     ('track memory', '/api/config/section', {'section': 'Tracking', 'params': {'track_buffer': '44'}},
      threshold('track_buffer'), 44),

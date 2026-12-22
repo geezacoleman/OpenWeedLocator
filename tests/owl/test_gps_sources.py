@@ -268,6 +268,19 @@ def test_the_senders_clock_does_not_decide_staleness(gps_owl):
     assert instance.gps_data['latitude'] == -31.5
 
 
+def test_the_age_of_a_controller_fix_counts_from_when_the_receiver_had_it(gps_owl):
+    """The controller re-sends its last fix once a second for up to 10 s after
+    the receiver goes quiet. Each arrives fresh, so its age
+    is what the controller says plus the time since it arrived."""
+    instance, _ = gps_owl('none', dash='standalone')
+    instance.dash._handle_gps_update({'latitude': -31.6, 'longitude': 148.3,
+                                      'hdop': '0.8', 'age_s': '6.0'})
+    _wait(lambda: instance.gps_data is not None, 'the controller position', timeout=1.0)
+    assert 6.0 <= instance.gps_data['age_s'] <= 7.0
+    assert instance.gps_data['hdop'] == 0.8
+    assert instance.gps_data.get('accuracy') is None
+
+
 # --------------------------------------------------------------------------
 # The serial reader when the receiver misbehaves
 # --------------------------------------------------------------------------

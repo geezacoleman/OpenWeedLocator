@@ -274,6 +274,15 @@ def run_checks():
             check_screen(page, f'{name} settings ai owl-1', problems)
             if 'Hailo-8' not in page.inner_text('#panel-ai'):
                 problems.append(f'{name}: owl-1 AI page does not say Hailo-8')
+            # Turning the last class off means every class: it asks first
+            SENT.clear()
+            for answer in ('no', 'yes'):
+                page.click('#panel-ai [data-cls="ryegrass"]')
+                page.click(f'.ou-modal [data-a="{answer}"]')
+                page.wait_for_timeout(900)
+                sent = [s for s in SENT if s[1] == 'set_detect_classes']
+                if sent != ([] if answer == 'no' else [('owl-1', 'set_detect_classes', [])]):
+                    problems.append(f'{name}: last class off, answered {answer}, sent {sent}')
             page.click('#view-settings [data-rail] [data-owl="all"]')
 
             if errors:

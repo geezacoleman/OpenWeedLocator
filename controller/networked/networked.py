@@ -943,6 +943,11 @@ class CentralController:
             self.mqtt_client.publish(topic, payload)
             logger.info(f"Pushed recording_paused to {device_id}")
 
+        if 'map_classes' in merged:
+            payload = json.dumps({'action': 'set_map_classes', 'value': merged['map_classes']})
+            self.mqtt_client.publish(topic, payload)
+            logger.info(f"Pushed map_classes={merged['map_classes']} to {device_id}")
+
         if 'detect_classes' in merged:
             payload = json.dumps({'action': 'set_detect_classes', 'value': merged['detect_classes']})
             self.mqtt_client.publish(topic, payload)
@@ -1092,10 +1097,15 @@ class CentralController:
             'longitude': fix['longitude'],
             'timestamp': time.time(),
         }
-        # 'accuracy' mirrors hdop for compatibility with the browser-GPS payload shape
-        if fix.get('hdop') is not None:
-            payload['accuracy'] = fix['hdop']
-        for key in ('hdop', 'altitude', 'speed_kmh', 'heading', 'satellites', 'utc_time', 'utc_date'):
+        # 'accuracy' is metres. HDOP has no unit and stays in 'hdop'.
+        if fix.get('accuracy_m') is not None:
+            payload['accuracy'] = fix['accuracy_m']
+        # How old the fix already was when sent: a fix stays valid for 10 s
+        # here, and at 15 km/h that is 40 m of travel.
+        if fix.get('age_seconds') is not None:
+            payload['age_s'] = fix['age_seconds']
+        for key in ('hdop', 'altitude', 'speed_kmh', 'heading', 'satellites', 'fix_quality',
+                    'utc_time', 'utc_date'):
             if fix.get(key) is not None:
                 payload[key] = fix[key]
 
@@ -1473,6 +1483,10 @@ class CentralController:
             payload = {'action': 'set_recording_paused', 'value': bool(value)}
             # Kept so an OWL that rejoins mid-pause doesn't start saving
             self.desired_state.setdefault('all', {})['recording_paused'] = bool(value)
+
+        elif action == 'set_map_classes':
+            payload = {'action': 'set_map_classes', 'value': value}
+            self.desired_state.setdefault('all', {})['map_classes'] = value
 
         elif action == 'set_detect_classes':
             payload = {'action': 'set_detect_classes', 'value': value}

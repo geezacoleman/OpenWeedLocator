@@ -1164,6 +1164,7 @@ class OWLDashboard:
                 'current_model': mqtt_state.get('current_model', ''),
                 'model_classes': mqtt_state.get('model_classes', {}),
                 'detect_classes': mqtt_state.get('detect_classes', []),
+                'map_classes': mqtt_state.get('map_classes', []),
                 # Config slider params (GoB thresholds)
                 'exg_min': mqtt_state.get('exg_min'),
                 'exg_max': mqtt_state.get('exg_max'),
@@ -1178,6 +1179,7 @@ class OWLDashboard:
                 'confidence': mqtt_state.get('confidence', 0.5),
                 'crop_buffer_px': mqtt_state.get('crop_buffer_px', 20),
                 'algorithm_error': mqtt_state.get('algorithm_error'),
+                'class_warning': mqtt_state.get('class_warning'),
                 'fault': mqtt_state.get('fault'),
                 # v3.27 spray owner: what was asked, what the nozzles do and
                 # why they differ; every active fault
@@ -2184,6 +2186,15 @@ class OWLDashboard:
             except Exception as e:
                 self.logger.error(f"Error setting detect classes: {e}")
                 return jsonify({'success': False, 'error': str(e)}), 500
+
+        @self.app.route('/api/ai/set_map_classes', methods=['POST'])
+        def set_map_classes():
+            """Classes to record on the map, whether or not they are acted on."""
+            if not self.mqtt_client:
+                return jsonify({'success': False, 'error': 'MQTT not connected'}), 500
+            data = request.get_json(silent=True) or {}
+            return jsonify(self.mqtt_client._send_command('set_map_classes',
+                                                          value=data.get('classes', [])))
 
         # =====================
         # Config Slider Routes

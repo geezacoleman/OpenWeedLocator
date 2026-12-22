@@ -317,6 +317,7 @@ const Shell = (function () {
         spot_spray: 'Detection continues.',
         blanket_off: 'Outputs follow detection again.',
         continue: 'Detection continues.',
+        no_targets: 'Detection switches no outputs until this is fixed.',
     };
     const BLOCKED = {
         no_drive: 'No USB drive found. Insert a drive and press Record again.',
@@ -331,6 +332,7 @@ const Shell = (function () {
         const stopped = UIx.sprayNotice(d);
         if (stopped) out.push(UIx.notice('warn', '<b>' + UIx.esc(stopped) + '</b>'));
         if (d.algorithm_error) out.push(UIx.notice('bad', '<b>Detection could not start.</b> ' + UIx.esc(d.algorithm_error)));
+        if (d.class_warning) out.push(UIx.notice('warn', '<b>' + 'Check the classes.</b> ' + UIx.esc(d.class_warning)));
         const aiNote = UIx.aiNotice(d);
         if (aiNote) out.push(aiNote);
         if (d.speed_warning) out.push(UIx.notice('warn', '<b>Slow down.</b> ' + UIx.esc(d.speed_warning)));
@@ -379,8 +381,10 @@ const Shell = (function () {
         if (Date.now() < aiModelPendingUntil && Shell._pendingModel) state.current_model = Shell._pendingModel;
         UI().renderAIModels(el, state, {
             setModel: setModel,
-            toggleClass: (name, all) => {
-                aiPicked = UI().toggleClass(aiPicked || d.detect_classes || [], name, all);
+            toggleClass: async (name, all) => {
+                const next = await UI().chooseClass(aiPicked || d.detect_classes || [], name, all, d.algorithm);
+                if (!next) return;
+                aiPicked = next;
                 aiPickedAt = Date.now();
                 renderAI(last);
                 sendClasses();

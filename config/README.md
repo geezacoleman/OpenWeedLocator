@@ -135,7 +135,8 @@ Used when `algorithm = gog` or `algorithm = gog-hybrid`. Green-on-Green detectio
 |-----|---------|---------------------|-------------|
 | `model_path` | `models` | Directory or file path | Path to YOLO model. Can be an NCNN directory, `.pt` file, or parent directory containing models |
 | `confidence` | `0.5` | 0.0--1.0 (float) | Minimum detection confidence. Lower = more detections (more false positives), higher = fewer but more certain |
-| `detect_classes` | *(empty)* | Comma-separated class names | Filter detections to specific classes. Empty = detect all classes the model knows |
+| `detect_classes` | *(empty)* | Comma-separated class names | Filter detections to specific classes. Empty = detect all classes the model knows. A name the model does not have is ignored, with a warning. If the model has none of them, detection switches no outputs and the dashboard shows a fault |
+| `map_classes` | *(empty)* | Comma-separated class names | Classes to record on the map. A class listed here and not in `detect_classes` is recorded but never switches an output. Empty = the same classes as `detect_classes`. To map a class without acting on it, `detect_classes` must name the classes to act on: left empty, it means every class. In `gog-hybrid`, `detect_classes` names the crop, and a class listed only here is kept out of the crop mask |
 | `actuation_mode` | `centre` | `centre`, `zone` | How detections trigger relays (see below) |
 | `min_detection_pixels` | `50` | 1+ (integer) | Minimum weed pixels in a relay lane to trigger actuation. Only used in `zone` mode |
 | `inference_resolution` | `320` | 160--1280 (integer) | YOLO input resolution for `gog-hybrid` mode. Lower = faster inference, higher = better crop detection. Only used in hybrid mode |

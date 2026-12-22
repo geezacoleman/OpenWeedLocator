@@ -1044,6 +1044,14 @@ class TestAIRoutes:
         assert sent == [('owl/commands', {'action': 'set_detect_classes',
                                           'value': ['weed', 'crop']})]
 
+    def test_set_map_classes(self, standalone_test_client):
+        client, dashboard, tmp_dir = standalone_test_client
+        sent = _published(dashboard)
+        resp = client.post('/api/ai/set_map_classes', json={'classes': ['weed', 'rock']})
+        assert resp.status_code == 200
+        assert sent == [('owl/commands', {'action': 'set_map_classes',
+                                          'value': ['weed', 'rock']})]
+
 
 @pytest.mark.unit
 class TestSystemStats:

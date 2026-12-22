@@ -8,7 +8,8 @@ attributes GreenOnGreen reads from ultralytics objects and nothing else
   Results:  .boxes, .masks, results[list_of_rows]
   Boxes:    .id (array or None), .cls, len(), iteration, boxes[i]
   one box:  .xyxy[0], .conf[0], .cls[0]
-  model:    .task, .names, .predictor.trackers, .predict(**kw), .track(**kw)
+  model:    .task, .names, .predictor.trackers, .predict(**kw), .track(**kw),
+            .add_callback(event, func)
   tracker:  .args.<param>, .max_frames_lost (max_time_lost before 8.4.38),
             .frame_id, .lost_stracks, .reset()
 
@@ -65,10 +66,12 @@ class Results:
 
     rows: (xyxy, class id, confidence). ids: ByteTrack ids, or None for a
     frame on which the tracker confirmed nothing. polygons: one outline per
-    row for a segmentation model.
+    row for a segmentation model. raw: everything the model found, when the
+    tracker leaves some of it out of the results (a plant on its first frame).
     """
 
-    def __init__(self, rows=(), ids=None, polygons=None):
+    def __init__(self, rows=(), ids=None, polygons=None, raw=None):
+        self.raw = raw
         self.boxes = Boxes(rows, ids)
         self._polygons = polygons
         self.masks = None if polygons is None else SimpleNamespace(
@@ -132,6 +135,7 @@ class Model:
         self.predictor = None
         self._tracker = tracker
         self._frames = frames if frames is not None else [Results()]
+        self._callbacks = []
         self.calls = []                    # ('predict'|'track', kwargs without the image)
         self.loaded_from = None            # (path, task) the production code asked for
 
@@ -147,10 +151,17 @@ class Model:
     def predict(self, **kwargs):
         return self._next('predict', kwargs)
 
+    def add_callback(self, event, func):
+        assert event == 'on_predict_postprocess_end'
+        self._callbacks.append(func)
+
     def track(self, **kwargs):
         if self.predictor is None and self._tracker is not None:
             self.predictor = SimpleNamespace(trackers=[self._tracker])
-        return self._next('track', kwargs)
+        results = self._next('track', kwargs)
+        for func in self._callbacks:
+            func(SimpleNamespace(results=[r.raw or r for r in results]))
+        return results
 
 
 def install(monkeypatch, model):
