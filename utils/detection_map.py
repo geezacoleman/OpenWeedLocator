@@ -44,6 +44,7 @@ SEEN_COLOUR = '#b9c7d3'      # looked at, nothing found
 CLASS_COLOURS = ('#1565c0', '#7b1fa2', '#00796b', '#c2185b', '#5d4037', '#455a64', '#0097a7', '#827717')
 ACCURACY = ('Positions can be out by 2 to 3 m. Good for finding a patch or a rock, '
             'not a single plant.')
+DAY = re.compile(r'\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])')
 OWL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}')
 RUN_ID = re.compile(r'\d{8}_[A-Za-z0-9][A-Za-z0-9_.-]{0,80}')
 
@@ -68,7 +69,8 @@ def _seconds(stamps):
         times = np.array([str(s).rstrip('Z') for s in stamps], dtype='datetime64[ms]')
     except ValueError:
         return np.full(len(stamps), np.nan)
-    return times.astype('int64') / 1000.0
+    seconds = times.astype('int64') / 1000.0
+    return np.where((seconds > 0) & (seconds < 2 ** 32), seconds, np.nan)
 
 
 def _column(rows, key, default=np.nan):
@@ -102,7 +104,44 @@ def _new_rows(path, at):
                 rows.append(json.loads(line))
             except ValueError:
                 continue
-    return [row for row in rows if isinstance(row, dict)], at + end
+    return [_clean(row) for row in rows if isinstance(row, dict)], at + end
+
+
+# The numbers a line can hold, and the furthest from 0 each can be
+NUMBERS = {'lat': 90, 'lat2': 90, 'lon': 180, 'lon2': 180, 'hd': 360, 'det': 1, 'x': 1, 'w': 100, 'conf': 1}
+
+
+def _is_number(value, limit=1e6):
+    return isinstance(value, (int, float)) and abs(value) <= limit
+
+
+def _clean(row):
+    """A line without what cannot be true: lines come from other units, and
+    one damaged by a power cut must not take the map with it."""
+    for key, limit in NUMBERS.items():
+        if key in row and not _is_number(row[key], limit):
+            del row[key]
+    for key in ('n', 's'):
+        if isinstance(row.get(key), dict):
+            row[key] = {name: n for name, n in row[key].items() if _is_number(n) and n >= 0}
+        else:
+            row.pop(key, None)
+    return row
+
+
+def _run_info(path):
+    """A run's run.json with only what can be used, or {}."""
+    info = read_run(path) or {}
+    if not (_is_number(info.get('view_m')) and VIEW_LIMITS[0] <= info['view_m'] <= VIEW_LIMITS[1]):
+        info.pop('view_m', None)
+    if not (type(info.get('outputs')) is int and 0 < info['outputs'] <= 100):
+        info.pop('outputs', None)
+    for key in ('owl', 'started', 'ended', 'gps', 'day'):
+        if not isinstance(info.get(key), (str, type(None))):
+            info.pop(key)
+    if info and not DAY.fullmatch(info.get('day') or ''):
+        info['day'] = f'{path.name[:4]}-{path.name[4:6]}-{path.name[6:8]}'
+    return info
 
 
 class Sums:
@@ -242,7 +281,7 @@ class RunMap:
     def __init__(self, path, origin, layout):
         self.path = path
         self.origin = origin
-        self.info = read_run(path) or {}
+        self.info = _run_info(path)
         self.place = Place(layout, self.info)
         self._at = dict.fromkeys(FILES, 0)
         self._last = None                  # the last track line
@@ -260,7 +299,7 @@ class RunMap:
         self.box = None                    # min x, min y, max x, max y
 
     def refresh(self):
-        self.info = read_run(self.path) or self.info
+        self.info = _run_info(self.path) or self.info
         for name, read in (('track', self._read_track), ('counts', self._read_counts),
                            ('points', self._read_points), ('outputs', self._read_outputs)):
             rows, self._at[name] = _new_rows(self.path / f'{name}.jsonl', self._at[name])
@@ -286,8 +325,10 @@ class RunMap:
         self._last = rows[-1]
         x, y = self._xy(rows)
         t = _seconds([r.get('t') for r in rows])
-        self.first = float(t[0]) if self.first is None else self.first
-        self.latest = float(t[-1])
+        known = t[~np.isnan(t)]
+        if len(known):
+            self.first = float(known[0]) if self.first is None else self.first
+            self.latest = float(known[-1])
         self._widen(x, y)
         dx, dy, dt = np.diff(x), np.diff(y), np.diff(t)
         length = np.hypot(dx, dy)
@@ -685,13 +726,13 @@ class MapStore:
     def _assign(self, path, fields):
         """Put a run in the map of its field and day. It stays there until
         someone moves it. False while it has no position yet."""
-        info = read_run(path)
+        info = _run_info(path)
         rows = _placed_rows(_new_rows(path / 'track.jsonl', 0)[0]) if info else []
         if not rows:
             return False
         middle = rows[len(rows) // 2]
         field = self._field_at(fields, middle['lat'], middle['lon'])
-        day = str(info.get('day') or path.name[:8])
+        day = info['day']
         same_day = [r for r in self._index['maps'] if r['day'] == day]
         home = next((r for r in same_day if field and r.get('field') == field), None)
         if home is None:
@@ -742,10 +783,14 @@ class MapStore:
                 self._ready.popitem(last=False)
         with self._work:
             for run_id in record['runs']:
-                if run_id not in runs:
-                    runs[run_id] = RunMap(self.runs_folder / run_id, record['origin'], record.get('layout'))
-                runs[run_id].refresh()
-            return Merged(record, [runs[r] for r in record['runs'] if runs[r].info])
+                try:
+                    if run_id not in runs:
+                        runs[run_id] = RunMap(self.runs_folder / run_id, record['origin'], record.get('layout'))
+                    runs[run_id].refresh()
+                except Exception:          # the other runs are still a map
+                    logger.exception(f'{run_id} could not be read')
+                    runs.pop(run_id, None)
+            return Merged(record, [runs[r] for r in record['runs'] if r in runs and runs[r].info])
 
     def version(self, record):
         """Changes whenever anything that goes into the map does."""
@@ -795,7 +840,7 @@ class MapStore:
             record = self._find(map_id)
         runs = []
         for run_id in record['runs']:
-            info = read_run(self.runs_folder / run_id) or {}
+            info = _run_info(self.runs_folder / run_id)
             runs.append({'id': run_id, 'owl': info.get('owl'), 'started_at': info.get('started'),
                          'ended_at': info.get('ended')})
         return dict(self.describe(record), run_list=runs, layout=record.get('layout') or {})
@@ -858,7 +903,7 @@ class MapStore:
         with self._lock:
             record = self._find(map_id)
             paths = [self.runs_folder / run_id for run_id in record['runs']]
-            if any(is_live(path, read_run(path) or {}) for path in paths):
+            if any(is_live(path, _run_info(path)) for path in paths):
                 raise MapError('This map is still being made. Stop detection first', 409)
             # Remembered, so the copy an OWL still holds does not bring it back
             self._index['gone'] = (self._index['gone'] + record['runs'])[-self.MAX_GONE:]
@@ -910,7 +955,7 @@ class MapStore:
                 path.mkdir(parents=True, exist_ok=True)
                 for each in FILES:
                     (path / f'{each}.jsonl').touch()
-                if last or not (read_run(path) or {}).get('ended'):
+                if last or not _run_info(path).get('ended'):
                     write_json(path / 'run.json', info)
                 answer['done'] = last and bool(info.get('ended'))
             elif (path / 'run.json').exists() and self._size(path, name) == at:

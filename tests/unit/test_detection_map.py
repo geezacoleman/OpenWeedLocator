@@ -7,6 +7,7 @@ import pytest
 from map_runs import LAT0, LON0, at, write_run
 
 from utils import detection_map
+from utils.detection_log import FILES
 from utils.detection_map import CELL_M, MapError, MapStore, Merged, owl_offsets
 from utils.field_boundaries import latlon_to_local
 
@@ -361,3 +362,49 @@ def test_origin_and_axes():
     x, y = latlon_to_local(at(10, 20)['lat'], at(10, 20)['lon'], LAT0, LON0)
     assert (x, y) == pytest.approx((10, 20), abs=0.01)
     assert Merged.density(np.array([4.0, 0.1]), np.array([4.0, 1.0])) == pytest.approx([1.0, 1.0])
+
+
+# What another unit sends, or a power cut leaves behind
+
+@pytest.mark.parametrize('line', [
+    '{"t": "2026-12-22T01:00:02.000Z", "lat": "x", "lon": 151.0}',
+    '{"t": "2026-12-22T01:00:02.000Z", "lat": NaN, "lon": 1e999}',
+    '{"t": "2026-12-22T01:00:02.000Z", "lat": 900, "lon": 151.0, "hd": [1], "n": {"ryegrass": "many"}}',
+    '{"t": 5, "lat": -33.0, "lon": 151.0, "n": [1, 2], "s": 4, "cls": {"a": 1}, "x": "left", "conf": {}, "w": 1e300}',
+    '[1, 2]', 'null', '{"lat": {"a": 1}}'])
+def test_a_line_that_cannot_be_true_does_not_take_the_map_with_it(store, line):
+    path = write_run(store.runs_folder, weeds=[(10, 0)])
+    for name in FILES:
+        with open(path / f'{name}.jsonl', 'a') as f:
+            f.write(line + '\n')
+    found, = store.maps()
+    assert {c['name']: c['count'] for c in found['classes']}['ryegrass'] == 1
+    merged = store.merged(found['id'])
+    merged.cells(), merged.points(), merged.patches(), merged.tracks()
+    json.dumps(found, allow_nan=False)
+
+
+@pytest.mark.parametrize('changes', [
+    {'view_m': 1e9}, {'view_m': 'wide'}, {'view_m': -1}, {'view_m': [1]}, {'outputs': 'four'}, {'outputs': -3},
+    {'owl': ['a']}, {'day': '../../../x'}, {'day': 5}, {'started': 5}, {'gps': {}}])
+def test_a_run_that_cannot_be_true_is_read_as_far_as_it_can(store, changes):
+    path = write_run(store.runs_folder, weeds=[(10, 0)], outputs=[(1, 5, 9)])
+    info = json.loads((path / 'run.json').read_text())
+    (path / 'run.json').write_text(json.dumps(dict(info, **changes)))
+    found, = store.maps()
+    assert found['id'] == '20261222-1' and found['classes'][0]['count'] == 1
+    json.dumps(store.details(found['id']))
+
+
+def test_one_run_that_cannot_be_read_leaves_the_others(store, monkeypatch):
+    write_run(store.runs_folder, weeds=[(10, 0)])
+    bad = write_run(store.runs_folder, owl='owl-2', weeds=[(20, 0)], number=1)
+    real = detection_map.RunMap.refresh
+
+    def refresh(self):
+        if self.path == bad:
+            raise RuntimeError('no')
+        real(self)
+    monkeypatch.setattr(detection_map.RunMap, 'refresh', refresh)
+    found, = store.maps()
+    assert [o['id'] for o in found['owls']] == ['owl-1']

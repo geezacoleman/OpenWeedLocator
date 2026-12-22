@@ -128,7 +128,7 @@ def _box():
 
 def create_map_blueprint(store, config_path, guard=None, owls=None, saved=None, logger=None):
     """config_path(): the CONTROLLER.ini the boom layout is kept in. guard():
-    an error response, or None, before anything is deleted. owls(): the ids
+    an error response, or None, before anything is deleted or replaced. owls(): the ids
     of a rig's OWLs; without it this is a standalone OWL. saved(layout):
     called with a new layout."""
     log = logger or logging.getLogger(__name__)
@@ -262,6 +262,9 @@ def create_map_blueprint(store, config_path, guard=None, owls=None, saved=None, 
 
     @bp.route('/api/maps/fields', methods=['POST'])
     def add_fields():
+        denied = guard() if guard else None      # a field of the same name is replaced
+        if denied is not None:
+            return denied
         file = request.files.get('file')
         if file is None or not file.filename:
             raise MapError('Choose a file')
