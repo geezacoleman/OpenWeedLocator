@@ -19,6 +19,12 @@ gunicorn
 paho-mqtt
 psutil
 boto3
+# Detection map downloads. Optional at run time: without them the OWL still
+# detects and logs, and the map offers fewer kinds of file.
+# pyshp: shapefile. fpdf2: PDF report. defusedxml: KML field boundaries.
+pyshp==2.3.1
+fpdf2==2.8.7
+defusedxml==0.7.1
 # Optional: Green-on-Green (YOLO) support — install with: pip install -r requirements-gog.txt
 # ultralytics>=8.0.0
 # ncnn

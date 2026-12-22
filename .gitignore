@@ -184,6 +184,7 @@ owl_data/
 
 # Detection runs and maps (utils/detection_log.py)
 /maps/
+/demo/
 
 # OWL non-template log files, including RotatingFileHandler backups
 owl.jsonl

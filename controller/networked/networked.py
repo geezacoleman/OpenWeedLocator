@@ -14,6 +14,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from collections import deque
+import queue
 from flask import Flask, render_template, jsonify, request, Response, stream_with_context, send_from_directory, send_file
 import urllib3
 import paho.mqtt.client as mqtt
@@ -54,6 +55,11 @@ from utils.ai_capability import algorithm_refusal
 from utils import model_catalog, software_update
 from utils import support_bundle
 from utils import unit_policy
+try:
+    from utils.detection_map import MapStore, read_layout
+    from utils.map_routes import create_map_blueprint
+except ImportError:                 # no NumPy: everything but the maps works
+    MapStore = None
 try:
     from version import VERSION as _OWL_VERSION, APP_CONTRACT_VERSION
     CONTROLLER_VERSION = str(_OWL_VERSION)
@@ -96,6 +102,8 @@ CONTROLLER_CLOUD_ACTIONS = frozenset({'upload_request_ack'})
 # [Cloud] section of their own). Read by utils/mqtt_manager.py.
 CLOUD_POLICY_TOPIC = 'owl/cloud/policy'
 DASHBOARD_UIS = ('full', 'collect')
+# A pretend rig instead of a broker and a receiver (map_demo.py)
+DEMO = '--demo' in sys.argv or os.environ.get('OWL_DEMO') == '1'
 # CONTROLLER.ini section holding the model choice: model (every OWL) and
 # model_<owl id> (an OWL told to run something else). Hand-editable.
 FLEET_SECTION = 'Fleet'
@@ -231,6 +239,19 @@ class CentralController:
         self.ui_mode = ui if ui in DASHBOARD_UIS else 'full'
         self.collect = CollectSession()
 
+        # Maps: the OWLs send their detection runs here (owl/<id>/map) and one
+        # thread writes them down, so no message waits for the disk
+        self.maps = None
+        self.map_pieces = queue.Queue(maxsize=64)
+        if MapStore is None:
+            logger.warning('Maps are off: NumPy is missing. Update the controller')
+        else:
+            if DEMO:
+                shutil.rmtree(home_dir('demo'), ignore_errors=True)
+            self.map_layout = read_layout(self.config_file)
+            self.maps = MapStore(home_dir('demo', 'maps') if DEMO else home_dir('maps'),
+                                 layout=lambda: self.map_layout)
+
         # MQTT Configuration from config file
         self.broker_host = self.config.get('MQTT', 'broker_ip', fallback='localhost')
         self.broker_port = self.config.getint('MQTT', 'broker_port', fallback=1883)
@@ -273,6 +294,8 @@ class CentralController:
         gps_source = self.config.get('GPS', 'source', fallback='none').strip().lower()
         # Back-compat: old configs used `enable = True` for TCP
         if gps_source in ('', 'none') and self.config.getboolean('GPS', 'enable', fallback=False):
+            gps_source = 'tcp'
+        if DEMO:
             gps_source = 'tcp'
         if gps_source not in ('', 'none'):
             try:
@@ -539,7 +562,7 @@ class CentralController:
             ]
             # Data collection (local only): capture events, gallery thumbnails,
             # and Noktura's replies to the controller's upload requests.
-            topics += [("owl/+/capture", 0), ("owl/+/thumb", 0),
+            topics += [("owl/+/capture", 0), ("owl/+/thumb", 0), ("owl/+/map", 0),
                        (CONTROLLER_CLOUD_COMMANDS_TOPIC, 1)]
             client.subscribe(topics)
             logger.info(f"Subscribed to {len(topics)} topic patterns")
@@ -608,6 +631,13 @@ class CentralController:
                     self.collect.add_capture(device_id, json.loads(msg.payload.decode()))
                 except (ValueError, UnicodeDecodeError):
                     pass
+                return
+
+            if topic_type == 'map':
+                try:
+                    self.map_pieces.put_nowait((device_id, msg.payload))
+                except queue.Full:
+                    pass                  # the OWL sends it again
                 return
 
             # Ignore our own controller presence (we publish it for the cloud
@@ -1100,6 +1130,29 @@ class CentralController:
         # Broadcast GPS position so OWLs can embed it in image EXIF
         self._broadcast_gps_to_owls(fix)
 
+    def collect_maps(self):
+        """Thread: write down the runs the OWLs send, and tell each how much
+        of it is here."""
+        while True:
+            device_id, payload = self.map_pieces.get()
+            self.collect_map_piece(device_id, payload)
+
+    def collect_map_piece(self, device_id, payload):
+        try:
+            piece = json.loads(payload)
+            answer = self.maps.receive(piece) if self.maps and isinstance(piece, dict) else None
+        except (ValueError, OSError) as e:
+            logger.error(f'Map data from {device_id} not saved: {e}')
+            return
+        if answer and self.mqtt_client:
+            self.mqtt_client.publish(f'owl/{device_id}/commands', json.dumps(answer))
+
+    def use_map_layout(self, layout):
+        """A boom layout just saved: for new maps, and the area on the GPS tab."""
+        self.map_layout = layout
+        if self.gps_manager:
+            self.gps_manager.session.boom_width_m = layout['width']
+
     def _broadcast_gps_to_owls(self, fix):
         """Publish the current GPS fix to owl/{id}/gps for all connected OWLs.
 
@@ -1128,6 +1181,9 @@ class CentralController:
                     'utc_time', 'utc_date'):
             if fix.get(key) is not None:
                 payload[key] = fix[key]
+        # Every weed is counted once by how far each picture reaches
+        if self.maps and self.map_layout['view']:
+            payload['view_m'] = self.map_layout['view']
 
         message = json.dumps(payload)
         with self.mqtt_lock:
@@ -1891,6 +1947,11 @@ def _build_support_bundle(app_report):
 
 app.register_blueprint(support_bundle.create_support_blueprint(
     build=_build_support_bundle, logger=logger))
+
+if controller.maps:
+    app.register_blueprint(create_map_blueprint(
+        controller.maps, lambda: home_dir('demo', 'CONTROLLER.ini') if DEMO else controller.config_file, saved=controller.use_map_layout,
+        owls=lambda: [owl for owl in list(controller.owls_state) if owl != CONTROLLER_DEVICE_ID], logger=logger))
 
 # The AI assistant and the widgets it makes are off unless the owner switched
 # them on in CONTROLLER.ini ([Agent] enable = True), and never on a factory
@@ -4591,7 +4652,11 @@ def init_app():
         all_desired['detection_enable'] = False
         all_desired['capture_params'] = _collect_capture_settings()
         logger.info("Collect mode: detection held off on all OWLs")
-    controller.setup_mqtt()
+    if DEMO:
+        from controller.networked.map_demo import DemoRig
+        DemoRig(controller).start()
+    else:
+        controller.setup_mqtt()
 
     # Start GPS manager if configured
     if controller.gps_manager:
@@ -4604,6 +4669,8 @@ def init_app():
     # Start actuation broadcast loop
     actuation_thread = threading.Thread(target=controller._actuation_broadcast_loop, daemon=True)
     actuation_thread.start()
+
+    threading.Thread(target=controller.collect_maps, daemon=True).start()
 
 
 # Runs at import because gunicorn loads this module as `networked:app` and needs

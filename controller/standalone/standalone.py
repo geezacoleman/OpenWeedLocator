@@ -41,6 +41,8 @@ from utils import support_bundle
 from utils import cloud_provision
 from utils import unit_policy
 from utils.ai_capability import algorithm_refusal
+from utils.detection_map import MapStore, read_layout
+from utils.map_routes import create_map_blueprint
 from utils.directory_manager import (scan_sessions, stream_zip, is_session_id,
                                      read_session_locations,
                                      scan_exif_locations, read_session_tracks)
@@ -2953,11 +2955,24 @@ class OWLDashboard:
                     'commit': self.version_info.get('git_commit')},
             ))
 
+        # Maps: the runs are written by owl.py, which has the log and is told
+        # of a new view width; this only reads and exports them
+        self.app.register_blueprint(create_map_blueprint(
+            MapStore(home_dir('maps'), layout=lambda: read_layout(self._maps_ini())), self._maps_ini,
+            guard=self._check_device_token, saved=self._send_view_width, logger=self.logger))
+
         # Save logs: POST builds a redacted bundle (device token, like the
         # other maintenance actions), GET serves it by ticket
         self.app.register_blueprint(support_bundle.create_support_blueprint(
             build=self._build_support_bundle, guard=self._check_device_token,
             logger=self.logger))
+
+    def _maps_ini(self):
+        return getattr(self, 'controller_ini_path', None) or home_dir('config', 'CONTROLLER.ini')
+
+    def _send_view_width(self, layout):
+        if self.mqtt_client and layout['view']:
+            self.mqtt_client._send_command('set_view_width', value=layout['view'])
 
     def _build_support_bundle(self, app_report):
         """(filename, zip bytes, support email, email subject) for Save logs."""
