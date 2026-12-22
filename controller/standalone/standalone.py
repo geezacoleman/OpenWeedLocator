@@ -704,7 +704,7 @@ class OWLDashboard:
         @self.app.route('/api/map-only', methods=['POST'])
         def set_map_only():
             """Map only: {on: true|false}. Detection runs for the map with
-            every output off. The OWL refuses it while the spray switch is on
+            every output off. The OWL refuses it while the cab switch is on
             (state 'spray' -> 'refusal' says why)."""
             if not self.mqtt_client:
                 return jsonify({'success': False, 'error': 'MQTT not connected'}), 500

@@ -19,7 +19,7 @@ Priority, highest first:
   5. a fault that stops detection, on_error = on, spraying requested -> blanket
   6. the operator's request
 
-Map only ('map') runs detection with every nozzle off, so rules 2 and 5 do
+Map only ('map') runs detection with every output off, so rules 2 and 5 do
 not apply to it: it needs no switch, and no fault turns it into a blanket. A
 switch that is on ends it, and while one is on it cannot be started.
 
@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 OFF = 'off'
 SPOT = 'spot'
 BLANKET = 'blanket'
-MAP = 'map'                 # detection runs for the map, every nozzle off
+MAP = 'map'                 # detection runs for the map, every output off
 MODES = (OFF, SPOT, BLANKET, MAP)
 DETECTING = (SPOT, MAP)     # modes that run detection
 
@@ -56,7 +56,7 @@ CODE_TO_MODE = {code: mode for mode, code in MODE_TO_CODE.items()}
 # Reasons resolve() can return
 FIRSTBOOT = 'firstboot'
 SWITCH_OFF = 'switch_off'
-SWITCH_ON = 'switch_on'     # Map only, with the spray switch on
+SWITCH_ON = 'switch_on'     # Map only, with the switch on
 MAP_ONLY = 'map_only'       # an output test or hold, during Map only
 LINK_LOST = 'link_lost'
 FAULT_PREFIX = 'fault:'
@@ -65,7 +65,7 @@ FAULT_PREFIX = 'fault:'
 REASON_TEXT = {
     FIRSTBOOT: 'Setup not finished',
     SWITCH_OFF: 'Switch is off',
-    SWITCH_ON: 'Turn the spray switch off first',
+    SWITCH_ON: 'Turn the cab switch off first',
     MAP_ONLY: 'Map only is on',
     LINK_LOST: 'Lost contact with the controller',
     'fault:camera_lost': 'Camera fault',

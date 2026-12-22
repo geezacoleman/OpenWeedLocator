@@ -199,7 +199,7 @@ def check_map_only(browser, problems):
         # One OWL's spray switch was turned on
         report('owl-2', 'spot')
         STATES['owl-2']['spray']['map_ended_by_switch'] = True
-        expect('owl-2: Map only has ended: the spray switch was turned on.', '#mapNotices')
+        expect('owl-2: Map only has ended: the cab switch was turned on.', '#mapNotices')
         expect('owl-1: Map only is on.', '#mapNotices')
         expect('On for 1 of 2 OWLs', '#mapOnlyHint')
         shot(page, f'map_one_ended_{name}')

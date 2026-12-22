@@ -815,7 +815,7 @@ class CentralController:
                 continue
             refusal = spray_block.get('refusal') or {}
             if desired == 'map' and refusal.get('request') == 'map':
-                # Its spray switch is on: the screen shows what it is doing
+                # Its cab switch is on: the screen shows what it is doing
                 self.desired_state.setdefault(oid, {})['spray'] = reported
                 self._spray_unanswered[oid] = 0
                 self._set_spray_notice(oid, None)

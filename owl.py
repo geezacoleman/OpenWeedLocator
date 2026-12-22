@@ -2708,7 +2708,7 @@ class Owl:
 
     # Classes and model can change in either order (a profile, a rejoining
     # OWL): a mismatch is a fault only once it has lasted this long. Nothing
-    # is sprayed meanwhile (GreenOnGreen.classes_unknown).
+    # is acted on meanwhile (GreenOnGreen.classes_unknown).
     _CLASS_FAULT_AFTER_S = 2.0
 
     def _check_classes(self, detector, algorithm):

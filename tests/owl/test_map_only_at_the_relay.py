@@ -142,7 +142,7 @@ def test_the_spray_switch_ends_it_and_sprays(r, monkeypatch, controller, blanket
 
     refused = r.owl.request_spray('map')       # not while it is on
     assert (refused['refused'], refused['request']) == ('switch_on', becomes)
-    assert r.owl.dash.state['spray']['refusal']['reason_text'] == 'Turn the spray switch off first'
+    assert r.owl.dash.state['spray']['refusal']['reason_text'] == 'Turn the cab switch off first'
 
     r.switch(detection=False)
     r.wait_all_off()

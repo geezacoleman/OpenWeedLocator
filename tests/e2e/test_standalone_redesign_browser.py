@@ -356,14 +356,14 @@ def check_map_only(browser, problems):
         page.wait_for_function("document.getElementById('stateText').textContent !== 'Connecting'")
         STATE.update(detection_enable=True, detection_mode=0, spray=dict(
             off, request='spot', effective='spot', map_ended_by_switch=True))
-        expect('Map only has ended: the spray switch was turned on.', 'the Dashboard', '#fieldNotices')
+        expect('Map only has ended: the cab switch was turned on.', 'the Dashboard', '#fieldNotices')
         shot(page, f'map_ended_{name}')
         STATE.update(spray=dict(STATE['spray'], map_ended_by_switch=False, refusal={
-            'request': 'map', 'reason': 'switch_on', 'reason_text': 'Turn the spray switch off first'}))
+            'request': 'map', 'reason': 'switch_on', 'reason_text': 'Turn the cab switch off first'}))
         mqtt.set_map_only.side_effect = lambda on: {'success': True}
         page.click('#mainNav [data-view="map"]')
         page.click('#mapOnlySwitch')
-        expect('Map only did not start. Turn the spray switch off first.', 'the Map tab', '#mapNotices')
+        expect('Map only did not start. Turn the cab switch off first.', 'the Map tab', '#mapNotices')
         if page.get_attribute('#mapOnlySwitch', 'aria-pressed') != 'false':
             problems.append(f'{name}: a refused Map only shows as on')
         shot(page, f'map_refused_{name}')

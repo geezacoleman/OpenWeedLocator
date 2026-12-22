@@ -1303,7 +1303,7 @@ class OWLMQTTPublisher:
 
             elif action == 'set_map_only':
                 # Detection for the map with every output off. The OWL
-                # refuses it while the spray switch is on. Off ends Map only
+                # refuses it while the cab switch is on. Off ends Map only
                 # and nothing else.
                 try:
                     wanted = parse_switch(command.get('value'))

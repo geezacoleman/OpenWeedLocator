@@ -722,7 +722,7 @@
         firstboot: 'Finish setup in the OWL app to use detection.',
         setup_finished: 'Setup finished. Detection is off.',
         link_lost: 'All outputs on stopped: lost contact with the controller.',
-        switch_on: 'Map only stopped: the spray switch is on.',
+        switch_on: 'Map only stopped: the cab switch is on.',
     };
     function sprayNotice(d) {
         const spray = d && d.spray;
@@ -757,7 +757,7 @@
             const spray = o.spray || {};
             const log = o.mapping || {};
             if (spray.map_ended_by_switch && (spray.request === 'spot' || spray.request === 'blanket')) {
-                say(o, 'warn', 'Map only has ended: the spray switch was turned on.',
+                say(o, 'warn', 'Map only has ended: the cab switch was turned on.',
                     spray.request === 'spot' ? 'Outputs switch on for weeds.' : 'All outputs are on.');
             }
             if (spray.refusal && spray.refusal.request === 'map') {

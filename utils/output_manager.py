@@ -716,7 +716,7 @@ class RelayController:
         # next sync tick) and never take another lock.
         self.on_stuck = None
         # Called as (relay, on) each time a relay has been switched, for the
-        # record of what was sprayed. The same rules: it runs on a relay's own
+        # record of where outputs were on. The same rules: it runs on a relay's own
         # thread, so it must return at once and never take a lock.
         self.on_switch = None
 
