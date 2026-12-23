@@ -335,6 +335,27 @@ def check_map_only(browser, problems):
                 problems.append(f'{name}: {sel} says Map only is on while the OWL is stopped')
         STATE['owl_running'] = True
         expect('Map only is on. Outputs are off.', 'the Dashboard', '#fieldNotices')
+
+        # The service runs but the state is old: the words go, what a tap sends stays
+        old = {k: STATE[k] for k in ('spray', 'mapping', 'detection_mode')}
+        for mode in (1, 2):
+            STATE.update(state_age_s=9.0, detection_mode=mode)
+            if mode == 2:
+                STATE.update(spray=dict(off, request='blanket', effective='blanket'))
+            expect('OWL not responding', 'the Dashboard', '#fieldNotices')
+            expect('Not responding', 'the top bar', '#stateText')
+            expect('OWL not responding', 'All outputs on', '#blanketHint')
+            page.wait_for_function('(on) => document.getElementById("nozzleSwitch").getAttribute("aria-pressed") === on',
+                                   arg='true' if mode == 2 else 'false')
+            said = ' '.join(page.text_content(s) for s in (
+                '#fieldNotices', '#stateText', '#sprayHint', '#blanketHint', '#mapOnlyHint', '#mapNotices', '#fieldStats'))
+            for claim in ('utputs off', 'utputs are', 'All outputs on', 'Every output', 'Map only', 'Healthy'):
+                if claim in said:
+                    problems.append(f'{name}: says {claim!r} for an OWL that is not responding: {said!r}')
+            shot(page, f'not_responding_{mode}_{name}')
+            check_screen(page, f'{name} not responding', problems, kiosk=width > 800)
+        STATE.update(old, state_age_s=1.2)
+        expect('Map only is on. Outputs are off.', 'the Dashboard', '#fieldNotices')
         if page.get_attribute('#detectSwitch', 'aria-pressed') != 'false':
             problems.append(f'{name}: Detection shows on during Map only')
 

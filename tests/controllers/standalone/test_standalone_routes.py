@@ -1081,6 +1081,19 @@ class TestSystemStats:
         assert data['hostname'] == socket.gethostname()
         assert 'device_serial' in data
 
+    def test_an_old_state_is_told_while_the_service_runs(self, standalone_test_client):
+        """After a crash systemd says running while spray is still the old one."""
+        client, dashboard, tmp_dir = standalone_test_client
+        dashboard.get_owl_service_state = lambda: {'active': True, 'sub_state': 'running'}
+        spray = {'request': 'blanket', 'effective': 'blanket'}
+        _owl_reports(dashboard, owl_running=True, detection_mode=2, spray=spray)
+        dashboard.mqtt_client.last_state_at = None
+        assert client.get('/api/system_stats').get_json()['state_age_s'] is None
+        dashboard.mqtt_client.last_state_at = time.monotonic() - 30
+        data = client.get('/api/system_stats').get_json()
+        assert 30 <= data['state_age_s'] < 40
+        assert data['owl_running'] is True and data['spray'] == spray and data['detection_mode'] == 2
+
     def test_passes_through_recording_storage_fields(self, standalone_test_client):
         """v3.11.1: the app explains recording snap-backs and internal
         fallback from these — they must survive the stats merge."""

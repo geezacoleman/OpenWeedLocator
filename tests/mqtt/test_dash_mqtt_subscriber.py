@@ -209,6 +209,69 @@ class TestStateMessageParsing:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.unit
+class TestStateAge:
+    """state_age_s: seconds since owl.py sent its state, and only its state."""
+
+    ON = {'owl_running': True, 'detection_mode': 2, 'mapping': {'on': True},
+          'spray': {'request': 'blanket', 'effective': 'blanket'}}
+
+    @pytest.fixture
+    def rig(self, subscriber, monkeypatch):
+        clock = {'at': 100.0}
+        monkeypatch.setattr('utils.mqtt_manager.time.monotonic', lambda: clock['at'])
+
+        def send(topic, **data):
+            subscriber._on_message(None, None, MagicMock(
+                topic=subscriber.topics[topic], payload=json.dumps(data).encode()))
+
+        def wait(seconds):
+            clock['at'] += seconds
+            return subscriber.get_state()
+        return send, wait
+
+    def test_a_normal_start(self, rig):
+        send, wait = rig
+        assert wait(3)['state_age_s'] is None
+        send('status', owl_running=True, connected=True)
+        assert wait(0)['state_age_s'] is None, 'a status message is not a state'
+        send('state', **self.ON)
+        assert wait(0)['state_age_s'] == 0
+        for _ in range(5):
+            assert wait(2)['state_age_s'] == 2
+            send('state', **self.ON)
+
+    def test_a_crash_and_restart(self, rig):
+        """The last will and the restarted OWL's first status leave the old
+        spray and mapping in place, so they must not make them look new."""
+        send, wait = rig
+        send('state', **self.ON)
+        wait(4)
+        send('status', owl_running=False, connected=False)
+        assert wait(4)['state_age_s'] == 8
+        send('status', owl_running=True, connected=True)
+        state = wait(1)
+        assert state['state_age_s'] == 9
+        assert state['owl_running'] is True and state['spray'] == self.ON['spray']
+        send('state', owl_running=True, detection_mode=1, spray={'request': 'off'})
+        assert wait(0)['state_age_s'] == 0
+
+    def test_a_hang(self, rig):
+        send, wait = rig
+        send('state', **self.ON)
+        send('errors', message='one that was still on its way')
+        send('indicators', type='weed_detected')
+        state = wait(6)
+        assert state['state_age_s'] == 6
+        assert state['spray'] == self.ON['spray'] and state['mapping'] == self.ON['mapping']
+
+    def test_the_clock_being_set_does_not_change_it(self, rig, monkeypatch):
+        send, wait = rig
+        send('state', **self.ON)
+        monkeypatch.setattr('utils.mqtt_manager.time.time', lambda: 4e9)
+        assert wait(1)['state_age_s'] == 1
+
+
+@pytest.mark.unit
 class TestConnectionCallbacks:
     """Tests for _on_connect and _on_disconnect callbacks."""
 

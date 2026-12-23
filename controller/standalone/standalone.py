@@ -1200,6 +1200,10 @@ class OWLDashboard:
                 # v3.27 spray owner: what was asked, what the nozzles do and
                 # why they differ; every active fault
                 'spray': mqtt_state.get('spray'),
+                # Seconds since owl.py last sent its state: over 5, spray, mapping
+                # and detection_mode are old, whatever owl_running says. None =
+                # nothing received since this dashboard started.
+                'state_age_s': mqtt_state.get('state_age_s'),
                 # What is being logged for the map (utils/detection_log.py)
                 'mapping': mqtt_state.get('mapping') or {},
                 'faults': mqtt_state.get('faults') or [],

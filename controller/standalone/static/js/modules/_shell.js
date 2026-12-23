@@ -188,6 +188,12 @@ const Shell = (function () {
         return typeof d.cpu_temp === 'number' && d.cpu_temp > 0 ? Math.round(d.cpu_temp) + ' °C' : null;
     }
 
+    // Running, but its state is over 5 s old: what the outputs do is not known.
+    // Only the words change. The switches keep their position, because a tap
+    // sends the opposite of it.
+    const SILENT = 'OWL not responding';
+    const isSilent = (d) => !!d.owl_running && typeof d.state_age_s === 'number' && d.state_age_s > 5;
+
     // ---------- per-poll update ----------
     function update(data) {
         last = data || {};
@@ -196,6 +202,7 @@ const Shell = (function () {
         const detecting = !!(d.detection_running ?? d.detection_enable);
         const recording = !!(d.recording ?? d.image_sample_enable);
         const blanket = d.detection_mode === 2;
+        const silent = isSilent(d);
         const mapping = !!d.owl_running && UI().isMapping(d);     // a stopped OWL keeps its last state
 
         // Top bar
@@ -206,6 +213,7 @@ const Shell = (function () {
         $('colourProfileName').textContent = cfg;
         let state = ['idle', 'Ready'];
         if (!d.owl_running) state = ['idle', 'Stopped'];
+        else if (silent) state = ['bad', 'Not responding'];
         else if (d.fault) state = ['bad', 'Fault'];
         else if (blanket) state = ['', 'All outputs on'];
         else if (detecting) state = ['', 'Detecting'];
@@ -216,26 +224,26 @@ const Shell = (function () {
 
         // Prime switches
         UI().setSwitch($('detectSwitch'), detecting && !blanket, { go: detecting && !blanket });
-        $('sprayHint').innerHTML = detecting && !blanket
+        $('sprayHint').innerHTML = silent ? UI().esc(SILENT) : detecting && !blanket
             ? UI().joinSep([UI().MODE_LABELS[mode], typeof d.relay_num === 'number' ? d.relay_num + (d.relay_num === 1 ? ' output' : ' outputs') : null])
             : UI().esc(blanket ? 'Off while all outputs are on' : mapping ? 'Map only is on' : 'Off');
         UI().setSwitch($('recordSwitch'), recording, { rec: true });
         renderRecordHint(d, recording);
-        UI().setSwitch($('nozzleSwitch'), blanket, { go: blanket });
-        $('blanketHint').textContent = blanket ? 'Every output is on' : 'Every output on, detection off';
+        UI().setSwitch($('nozzleSwitch'), blanket, { go: blanket && !silent });
+        $('blanketHint').textContent = silent ? SILENT : blanket ? 'Every output is on' : 'Every output on, detection off';
         UI().setSwitch($('trackingSwitch'), !!d.tracking_enabled);
         $('liveMode').textContent = UI().MODE_LABELS[mode];
         $('liveModeChip').textContent = UI().MODE_LABELS[mode];
 
         renderNotices(d);
         UI().renderMapCard({ card: $('mapOnlySwitch'), hint: $('mapOnlyHint'), notices: $('mapNotices') },
-            d.owl_running ? [d] : [], () => 'This OWL');
+            d.owl_running ? [d] : [], () => 'This OWL', silent ? SILENT : '');
         OwlMaps.position(d.gps_fix ? { latitude: d.gps_latitude, longitude: d.gps_longitude, speed_kmh: d.gps_speed_kmh, satellites: d.gps_satellites } : null);
         renderDetectNotice();
         renderTracking(d);
 
         // Stat cells: speed and frame rate always on the Dashboard
-        const health = !d.owl_running ? ['warn', 'Stopped'] : d.fault ? ['bad', 'Fault'] : ['ok', 'Healthy'];
+        const health = !d.owl_running ? ['warn', 'Stopped'] : silent ? ['bad', 'Unknown'] : d.fault ? ['bad', 'Fault'] : ['ok', 'Healthy'];
         const free = typeof d.storage_free_mb === 'number' ? UI().fmtGB(d.storage_free_mb) : null;
         const fps = typeof d.avg_loop_time_ms === 'number' && d.avg_loop_time_ms > 0 ? Math.round(1000 / d.avg_loop_time_ms) + ' fps' : null;
         UI().statCells($('fieldStats'), [
@@ -340,10 +348,12 @@ const Shell = (function () {
     function renderNotices(d) {
         const out = [];
         const UIx = UI();
-        if (d.fault) out.push(UIx.notice('bad', '<b>Fault: ' + UIx.esc(d.fault.message) + '.</b> ' + UIx.esc(UIx.isMapping(d) ? 'All outputs are off.' : FAULT_ACTIONS[d.fault.action] || '')));
+        const silent = isSilent(d);
+        if (silent) out.push(UIx.notice('bad', '<b>' + SILENT + '.</b>'));
+        if (d.fault && !silent) out.push(UIx.notice('bad', '<b>Fault: ' + UIx.esc(d.fault.message) + '.</b> ' + UIx.esc(UIx.isMapping(d) ? 'All outputs are off.' : FAULT_ACTIONS[d.fault.action] || '')));
         const stopped = UIx.sprayNotice(d);
-        if (stopped) out.push(UIx.notice('warn', '<b>' + UIx.esc(stopped) + '</b>'));
-        UIx.mapNotices(d.owl_running ? [d] : [], () => '').forEach((n) => out.push(n));
+        if (stopped && !silent) out.push(UIx.notice('warn', '<b>' + UIx.esc(stopped) + '</b>'));
+        UIx.mapNotices(d.owl_running && !silent ? [d] : [], () => '').forEach((n) => out.push(n));
         if (d.algorithm_error) out.push(UIx.notice('bad', '<b>Detection could not start.</b> ' + UIx.esc(d.algorithm_error)));
         if (d.class_warning) out.push(UIx.notice('warn', '<b>' + 'Check the classes.</b> ' + UIx.esc(d.class_warning)));
         const aiNote = UIx.aiNotice(d);

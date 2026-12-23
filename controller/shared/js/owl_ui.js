@@ -814,18 +814,20 @@
             esc(n.from.length < owls.length ? n.from.map(name).join(', ') + ': ' : '') + esc(n.bold) + '</b> ' + esc(n.rest)));
     }
 
-    // The Map tab's card. owls: the connected OWLs
-    function renderMapCard(el, owls, name) {
+    // The Map tab's card. owls: the connected OWLs; silent: what to say when
+    // their state is too old to show (a tap still sends the same)
+    function renderMapCard(el, owls, name, silent) {
         const able = owls.filter(canMap);
         const mapping = owls.filter(isMapping).length;
         const on = mapping > 0;
         setSwitch(el.card, on, { go: on });
         el.card.disabled = !able.length;
-        el.hint.textContent = !owls.length ? 'No OWL connected'
+        el.hint.textContent = silent ? silent
+            : !owls.length ? 'No OWL connected'
             : !able.length ? 'Update OWL to use Map only'
             : on && mapping < owls.length ? 'On for ' + mapping + ' of ' + owls.length + ' OWLs'
             : on ? 'Mapping, outputs off' : 'Maps detections, outputs off';
-        const html = mapNotices(owls, name, true).slice(0, 4).join('');
+        const html = silent ? '' : mapNotices(owls, name, true).slice(0, 4).join('');
         if (el.notices.dataset.html !== html) { el.notices.dataset.html = html; el.notices.innerHTML = html; }
     }
 

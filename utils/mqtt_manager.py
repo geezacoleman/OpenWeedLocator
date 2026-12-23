@@ -4668,6 +4668,7 @@ class DashMQTTSubscriber:
 
         self.last_heartbeat = 0
         self.heartbeat_timeout = 5.0
+        self.last_state_at = None       # monotonic: the Pi's clock jumps when it is set
 
         # MQTT client
         self.client = mqtt.Client(client_id=self.client_id)
@@ -4754,6 +4755,7 @@ class DashMQTTSubscriber:
         if topic == self.topics['state']:
             with self.state_lock:
                 self.current_state = data
+                self.last_state_at = time.monotonic()
             self.logger.debug(f"State update received ({len(data)} fields)")
 
         elif topic == self.topics['status']:
@@ -4808,6 +4810,10 @@ class DashMQTTSubscriber:
             if silent:
                 self.current_state['owl_running'] = False
             state = self.current_state.copy()
+            # Seconds since owl.py sent its state. Its last will, its status and
+            # its errors do not count: they say nothing about the outputs.
+            state['state_age_s'] = (None if self.last_state_at is None
+                                    else round(time.monotonic() - self.last_state_at, 1))
         # An OWL that has gone quiet neither detects nor records, whatever
         # its last state said (the switches used to stay ON after it died)
         if silent:
