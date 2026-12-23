@@ -66,7 +66,52 @@ def test_driving_the_same_ground_twice_keeps_the_density(store):
         _, _, looked, found = one.cells()
         inside = looked > 0.9
         assert np.median(found[inside] / looked[inside]) == pytest.approx(1.0, rel=0.05)
-    assert twice.summary()['area_ha'] <= 2 * once.summary()['area_ha']
+
+
+@pytest.mark.parametrize('east,view', [(0.0, 1.0), (0.3, 1.0), (0.7, 0.6), (1.1, 1.5)])
+def test_ground_driven_twice_counts_twice_but_is_mapped_once(store, east, view):
+    store.layout = lambda: {'view': view, 'width': 12, 'behind': 0, 'right': 0, 'order': [], 'offsets': {}}
+    weeds = [(n + 0.5, 0) for n in range(100)]
+    path = write_run(store.runs, east=east, weeds=weeds)
+    once = merged(store).summary()
+    write_run(store.runs, east=east, weeds=weeds, number=500)
+    twice = merged(store).summary()
+    assert once['area_ha'] == once['area_driven_ha'] == pytest.approx(100 * view / 1e4, abs=0.0005)
+    assert twice['classes'][0]['count'] == 2 * once['classes'][0]['count'] == 200
+    assert twice['area_driven_ha'] == pytest.approx(2 * once['area_driven_ha'], abs=0.0011)
+    assert twice['area_ha'] == once['area_ha']
+
+
+def test_passes_side_by_side_are_all_mapped_ground(store):
+    for n in range(8):
+        write_run(store.runs, east=0.13 + n * 0.8, number=500 * n)
+    store.layout = lambda: {'view': 0.8, 'width': 12, 'behind': 0, 'right': 0, 'order': [], 'offsets': {}}
+    found = merged(store).summary()
+    assert found['area_driven_ha'] == pytest.approx(0.064, abs=0.001)
+    assert found['area_ha'] == pytest.approx(found['area_driven_ha'], abs=0.001)
+
+
+def test_outputs_on_are_a_share_of_every_pass(store):
+    """On for half of each of two passes is half, not all."""
+    for number in (0, 500):
+        write_run(store.runs, number=number, outputs=[(out, 0, 50) for out in range(4)])
+    found = the_map(store)
+    assert found['outputs_on_ha'] / found['area_driven_ha'] == pytest.approx(0.5, abs=0.01)
+
+
+def test_outputs_on_all_the_way_is_all_of_it_where_cameras_overlap(tmp_path):
+    store = MapStore(tmp_path / 'maps', layout=lambda: dict(RIG, width=3.2, view=1.0))
+    for number, owl in enumerate(RIG['order']):
+        write_run(store.runs_folder, owl=owl, number=number, outputs=[(0, 0, 100), (1, 0, 100)])
+    found = the_map(store)
+    assert found['outputs_on_ha'] / found['area_driven_ha'] == pytest.approx(0.5, abs=0.02)
+
+
+def test_half_over_ground_already_driven(store):
+    write_run(store.runs)
+    write_run(store.runs, east=0.5, number=500)
+    found = merged(store).summary()
+    assert (found['area_ha'], found['area_driven_ha']) == (pytest.approx(0.015, abs=0.001), pytest.approx(0.02, abs=0.001))
 
 
 def test_a_gap_in_the_positions_is_not_ground_seen(store):
@@ -88,7 +133,7 @@ def test_outputs_on(store):
 def test_ground_driven_with_outputs_on_and_no_detection_is_covered_but_not_searched(store):
     write_run(store.runs, metres=100, detecting=False, outputs=[(1, 0, 100)])
     one = merged(store)
-    assert one.summary()['area_ha'] == pytest.approx(0.01, abs=0.0005)
+    assert one.summary()['area_ha'] == one.summary()['area_driven_ha'] == pytest.approx(0.01, abs=0.0005)
     assert len(one.cells()[0]) == 0
 
 
@@ -322,7 +367,7 @@ def test_points_in_a_box(store):
 def test_patches(store):
     write_run(store.runs, weeds=[(10, 0), (13, 0), (14.5, 0), (60, 0)])
     near, far = merged(store).patches()
-    assert (near['weeds'], far['weeds']) == pytest.approx((3, 1))
+    assert (near['count'], far['count']) == pytest.approx((3, 1))
     assert far['area_m2'] == 2 * CELL_M ** 2 and len(far['rings'][0]) == 5     # half in each of two squares
 
 
@@ -426,3 +471,25 @@ def test_a_run_that_cannot_be_placed_leaves_the_others(store, monkeypatch):
     bad = write_run(store.runs_folder, owl='owl-2', number=1)
     (bad / 'run.json').write_text('{"day": ' + '[' * 100_000)
     assert [o['id'] for o in store.maps()[0]['owls']] == ['owl-1']
+
+
+def test_the_permanent_id_of_a_map(store):
+    write_run(store.runs)
+    far = write_run(store.runs, north=3000, number=900)
+    maps = {m['id']: m['uid'] for m in store.maps()}
+    first, second = sorted(maps)
+    assert len(set(maps.values())) == 2 and all(len(uid) == 32 for uid in maps.values())
+    assert store.change(first, {'name': 'Hill'})['uid'] == maps[first]
+    assert store.join([first, second])['uid'] == maps[first]
+    assert store.split(first, [far.name])['uid'] not in maps.values()
+    assert {m['uid'] for m in MapStore(store.folder).maps()} == {m['uid'] for m in store.maps()}
+
+
+def test_a_map_from_before_gets_a_permanent_id_that_stays(store):
+    write_run(store.runs)
+    store.maps()
+    index = json.loads((store.folder / 'maps.json').read_text('utf-8'))
+    del index['maps'][0]['uid']
+    (store.folder / 'maps.json').write_text(json.dumps(index), 'utf-8')
+    uid = the_map(MapStore(store.folder))['uid']
+    assert len(uid) == 32 and the_map(MapStore(store.folder))['uid'] == uid

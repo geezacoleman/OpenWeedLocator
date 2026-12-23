@@ -216,8 +216,8 @@ function updateNotificationPanel() {
                     ${iconSymbol}
                 </div>
                 <div class="notification-content">
-                    <div class="notification-title">${notification.title}</div>
-                    <div class="notification-message">${notification.message}</div>
+                    <div class="notification-title">${OwlUI.esc(notification.title)}</div>
+                    <div class="notification-message">${OwlUI.esc(notification.message)}</div>
                     <div class="notification-time">${notification.time}</div>
                 </div>
             </div>

@@ -9,6 +9,7 @@ pyshp and defusedxml are optional. Without them the OWL runs as usual and only
 that kind of file is refused.
 """
 
+import hashlib
 import io
 import json
 import logging
@@ -127,7 +128,7 @@ def parse_geojson_boundaries(text, default_name):
     """Parse GeoJSON Feature/FeatureCollection/geometry into boundaries."""
     data = json.loads(text)
     if not isinstance(data, dict):
-        raise BoundaryError('No field outline in this file')
+        raise BoundaryError('No field boundary in this file')
 
     features = []
     if data.get('type') == 'FeatureCollection':
@@ -137,7 +138,7 @@ def parse_geojson_boundaries(text, default_name):
     elif data.get('type') in ('Polygon', 'MultiPolygon'):
         features = [{'type': 'Feature', 'geometry': data, 'properties': {}}]
     else:
-        raise BoundaryError('No field outline in this file')
+        raise BoundaryError('No field boundary in this file')
 
     boundaries = []
     for idx, feature in enumerate(features):
@@ -171,7 +172,7 @@ def parse_geojson_boundaries(text, default_name):
         boundaries.append({'name': str(name), 'rings': rings})
 
     if not boundaries:
-        raise BoundaryError('No field outline in this file')
+        raise BoundaryError('No field boundary in this file')
     return boundaries
 
 
@@ -214,7 +215,7 @@ def parse_kml_boundaries(text, default_name):
             boundaries.append({'name': name, 'rings': rings})
 
     if not boundaries:
-        raise BoundaryError('No field outline in this file')
+        raise BoundaryError('No field boundary in this file')
     return boundaries
 
 
@@ -251,7 +252,7 @@ def parse_shapefile_zip_boundaries(data, default_name):
 
     reader = shapefile.Reader(**kwargs)
     if reader.shapeType not in (shapefile.POLYGON, shapefile.POLYGONZ, shapefile.POLYGONM):
-        raise BoundaryError('No field outline in this file')
+        raise BoundaryError('No field boundary in this file')
 
     name_field_idx = None
     if '.dbf' in members:
@@ -294,7 +295,7 @@ def parse_shapefile_zip_boundaries(data, default_name):
         boundaries.append({'name': name, 'rings': keep})
 
     if not boundaries:
-        raise BoundaryError('No field outline in this file')
+        raise BoundaryError('No field boundary in this file')
     return boundaries
 
 
@@ -323,17 +324,19 @@ def parse_boundary_upload(filename, data):
             if member.lower().endswith('.kml'):
                 return parse_kml_boundaries(
                     archive.read(member).decode('utf-8'), default_name)
-        raise BoundaryError('No field outline in this file')
+        raise BoundaryError('No field boundary in this file')
     if ext == '.zip':
         return parse_shapefile_zip_boundaries(data, default_name)
 
     raise BoundaryError('Use a GeoJSON, KML, KMZ or zipped shapefile')
 
 
-def _safe_name(name):
-    """A file name for a boundary."""
+def _file_name(name):
+    """A file name of its own for each field name, in any script: what can be
+    kept of the name, then a checksum of all of it."""
     cleaned = re.sub(r'[^A-Za-z0-9 _-]+', '', name).strip().replace(' ', '_')
-    return cleaned or 'boundary'
+    check = hashlib.sha256(name.encode('utf-8', 'surrogatepass')).hexdigest()[:12]
+    return f"{cleaned[:60] or 'boundary'}-{check}.json"
 
 
 class BoundaryStore:
@@ -354,15 +357,16 @@ class BoundaryStore:
             logger.warning(f'Boundary file refused: {e}')
             raise BoundaryError('This file cannot be opened') from e
         saved = []
+        kept = {f['name']: f['filename'] for f in self.list_boundaries()}
         for boundary in boundaries:
-            name = _safe_name(boundary['name'])
             record = {
                 'name': boundary['name'],
                 'rings': boundary['rings'],
                 'area_m2': round(rings_area_m2(boundary['rings']), 1),
                 'source_file': os.path.basename(filename),
             }
-            path = os.path.join(self.boundary_dir, f'{name}.json')
+            # A field saved before 3.30.4 keeps its file
+            path = os.path.join(self.boundary_dir, kept.get(record['name']) or _file_name(record['name']))
             with open(path + '.tmp', 'w', encoding='utf-8') as f:
                 json.dump(record, f)
             os.replace(path + '.tmp', path)
@@ -392,10 +396,10 @@ class BoundaryStore:
 
     def delete(self, name):
         """True when there was one of that name."""
-        path = os.path.join(self.boundary_dir, f'{_safe_name(name)}.json')
-        if os.path.abspath(path).startswith(os.path.abspath(self.boundary_dir)) \
-                and os.path.isfile(path):
-            os.remove(path)
+        found = [f['filename'] for f in self.list_boundaries() if f['name'] == name]
+        for entry in found:
+            os.remove(os.path.join(self.boundary_dir, entry))
+        if found:
             logger.info(f"Boundary deleted: {name}")
             return True
         return False

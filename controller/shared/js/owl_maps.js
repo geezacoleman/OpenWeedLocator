@@ -10,6 +10,7 @@ window.OwlMaps = (function () {
     const esc = (s) => U().esc(s);
     const LIST_MS = 10000;
     const LIVE_MS = 4000;
+    const SLOW_MS = 30000;       // how long a slow answer is waited for before asking again
     const M_PER_DEG = 111320;
     const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
         'October', 'November', 'December'];
@@ -20,7 +21,7 @@ window.OwlMaps = (function () {
         kmz: ['KMZ', 'For Google Earth'],
         csv: ['CSV', 'For spreadsheets'],
     };
-    const LAYERS = { cells: 'Density squares', points: 'Individuals', patches: 'Patches', track: 'Track' };
+    const LAYERS = { cells: 'Density', points: 'Individuals', patches: 'Patches', track: 'Track' };
 
     let el = null;               // {list, panel, notices}
     let opts = {};
@@ -39,7 +40,10 @@ window.OwlMaps = (function () {
     let place = null;            // the last position
     let follow = true;
     let timers = [];
+    let notWeeds = null;         // classes left out of the weed count; null until read
+    let notWeedsAsked = 0;
     let asked = 0;               // the newest request for a layer: older answers are dropped
+    let waiting = null;          // {key, at} of that request while its answer is on the way
 
     // ---------- asking ----------
     async function api(url, options, guarded) {
@@ -189,7 +193,7 @@ window.OwlMaps = (function () {
             options: { position: 'topright' },
             onAdd: function () {
                 const box = L.DomUtil.create('div', 'om-ctl');
-                box.innerHTML = '<button type="button" data-go="here">Centre</button><button type="button" data-go="all">Fit all</button>';
+                box.innerHTML = '<button type="button" data-go="here">Centre</button><button type="button" data-go="all">Show all</button>';
                 L.DomEvent.disableClickPropagation(box);
                 box.addEventListener('click', (e) => {
                     if (e.target.dataset.go === 'all') { follow = false; fit(); }
@@ -240,6 +244,7 @@ window.OwlMaps = (function () {
     async function loadList() {
         try {
             info = await api('/api/maps');
+            notWeeds = info.not_weeds;
         } catch (e) {
             if (!info) el.list.innerHTML = '<p class="ou-hint">' + esc(e.status === 404 ? 'Update OWL to use maps' : 'Maps not loaded') + '</p>';
             return;
@@ -282,7 +287,9 @@ window.OwlMaps = (function () {
         const key = m.id + classQuery(m);
         const known = drawn.key === key ? drawn.version : '';
         if (known === m.version && !m.live) { if (mode === 'each' && !drawn.dots) loadDots(); return; }
+        if (waiting && waiting.key === key && Date.now() - waiting.at < SLOW_MS) return;
         const mine = ++asked;
+        waiting = { key: key, at: Date.now() };
         try {
             const answer = await api('/api/maps/' + m.id + '/features?layer=cells' + classQuery(m) + (known ? '&since=' + known : ''));
             if (mine !== asked || chosen !== m.id) return;
@@ -292,7 +299,7 @@ window.OwlMaps = (function () {
             layer.redraw();
             if (first) fit();
             if (mode === 'each') loadDots();
-        } catch (e) { if (e.status === 404) loadList(); }
+        } catch (e) { if (e.status === 404) loadList(); } finally { if (mine === asked) waiting = null; }
     }
 
     async function loadDots() {
@@ -327,7 +334,7 @@ window.OwlMaps = (function () {
     function renderList() {
         const html = info.maps.length ? info.maps.map((m) => '<button type="button" class="om-item' + (m.id === chosen ? ' on' : '') + '" data-map="' + esc(m.id) +
             '" aria-pressed="' + (m.id === chosen) + '"><span class="main"><b>' + esc(m.name) + '</b><span>' + esc(day(m.date, true) + ', ' + size(m)) + '</span></span>' +
-            (m.live ? '<span class="ou-pill ok"><span class="ou-dot"></span>Now</span>' : '') + '</button>').join('')
+            (m.live ? '<span class="ou-pill ok"><span class="ou-dot"></span>Live</span>' : '') + '</button>').join('')
             : '<p class="ou-hint">No maps yet. Turn on Detection or Map only.</p>';
         if (el.list.dataset.html === html) return;
         el.list.dataset.html = html;
@@ -365,10 +372,10 @@ window.OwlMaps = (function () {
     // ---------- the map's own bar, legend and figures ----------
     function buildPanel() {
         el.panel.innerHTML =
-            '<div class="om-bar"><div class="om-chips"></div>' +
+            '<div class="om-bar"><div class="om-chips"></div><div class="om-tools">' +
             '<div class="ou-seg om-mode"><button type="button" data-mode="density" aria-pressed="true">Density</button><button type="button" data-mode="each" aria-pressed="false">Individuals</button></div>' +
             '<button type="button" class="ou-btn navy slim" data-a="download">' + U().ICONS.down + 'Download</button>' +
-            '<button type="button" class="ou-btn ghost slim" data-a="more">More</button></div>' +
+            '<button type="button" class="ou-btn ghost slim" data-a="more">More</button></div></div>' +
             '<div class="om-map"><div class="om-leaflet"></div><div class="om-gps" hidden></div>' +
             '<div class="om-foot"><span class="om-accuracy"></span><span class="om-legend"></span></div></div>' +
             '<div class="ou-stats flat om-stats"></div>';
@@ -403,10 +410,19 @@ window.OwlMaps = (function () {
                 renderPanel();
                 loadLayer();
             }));
+            box.addEventListener('scroll', moreChips, { passive: true });
         }
+        moreChips();
         renderFoot();
         renderFigures();
         renderNotices();
+    }
+
+    // Class buttons out of sight: the row fades out on that side
+    function moreChips() {
+        const box = el.panel.querySelector('.om-chips');
+        box.classList.toggle('before', box.scrollLeft > 4);
+        box.classList.toggle('after', box.scrollWidth - box.clientWidth - box.scrollLeft > 4);
     }
 
     function renderFoot() {
@@ -428,11 +444,16 @@ window.OwlMaps = (function () {
         const cells = [m && !m.live
             ? { label: 'Time', value: clock(m.started_at) + ' to ' + clock(m.ended_at), cls: 'opt' }
             : { label: 'Speed', value: speed }];
-        const sum = (key) => shown(m).reduce((n, c) => n + c[key], 0).toLocaleString('en');
-        cells.push({ label: 'Area', value: m && m.area_ha !== null ? area(m.area_ha) : null },
-            { label: 'On the map', value: m ? sum('count') : null },
-            { label: 'Outputs on', value: m && m.area_ha ? Math.round(100 * m.outputs_on_ha / m.area_ha) + '%' : null },
-            { label: 'No position', value: m ? sum('no_position') : null });
+        // The same numbers as on the class buttons, so they add up
+        const count = (weeds) => shown(m).filter((c) => (c.weed !== false) === weeds)
+            .reduce((n, c) => n + c.count + c.no_position, 0).toLocaleString('en');
+        const others = m ? m.classes.filter((c) => c.weed === false) : [];
+        const ha = (v) => (typeof v === 'number' ? area(v) : null);
+        cells.push({ label: 'Area mapped', value: m ? ha(m.area_ha) : null }, { label: 'Area driven', value: m ? ha(m.area_driven_ha) : null },
+            { label: 'Weed count', value: m ? count(true) : null });
+        if (others.length) cells.push({ label: others.length === 1 ? others[0].name : 'Other objects', value: count(false) });
+        cells.push({ label: 'Outputs on', value: m && m.area_driven_ha ? Math.round(100 * m.outputs_on_ha / m.area_driven_ha) + '%' : null },
+            { label: 'No GPS position', value: m ? shown(m).reduce((n, c) => n + c.no_position, 0).toLocaleString('en') : null });
         U().statCells(el.panel.querySelector('.om-stats'), cells);
     }
 
@@ -450,11 +471,11 @@ window.OwlMaps = (function () {
             if (!place) {
                 if (marker) marker.setStyle({ opacity: 0.35, fillOpacity: 0.35 });
             } else {
-                const at = [place.latitude, place.longitude];
-                if (!marker) marker = L.circleMarker(at, { radius: 8, color: '#fff', weight: 2, fillColor: '#336AA3', fillOpacity: 1 }).addTo(map);
+                const at = [place.latitude, place.longitude], first = !marker;
+                if (first) marker = L.circleMarker(at, { radius: 8, color: '#fff', weight: 2, fillColor: '#336AA3', fillOpacity: 1 }).addTo(map);
                 marker.setLatLng(at).setStyle({ opacity: 1, fillOpacity: 1 });
                 const m = current();
-                if (follow && (!m || m.live) && !map.getBounds().pad(-0.15).contains(at)) {
+                if (follow && (!m || m.live) && ((first && !m) || !map.getBounds().pad(-0.15).contains(at))) {
                     map.setView(at, Math.max(map.getZoom(), m ? map.getZoom() : 18), { animate: false });
                 }
             }
@@ -561,7 +582,7 @@ window.OwlMaps = (function () {
         qr.addData(file.phone);
         qr.make();
         const s = sheet('<h3>' + esc(file.filename) + '</h3><p>Scan with a phone on this network</p><div class="om-qr">' +
-            qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }) + '</div><div class="ou-modal-foot"><button type="button" class="ou-btn ghost" data-a="save">Save here</button>' +
+            qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }) + '</div><div class="ou-modal-foot"><button type="button" class="ou-btn ghost" data-a="save">Save to this device</button>' +
             '<button type="button" class="ou-btn navy" data-a="no">Done</button></div>');
         s.find('[data-a="no"]').addEventListener('click', s.close);
         s.find('[data-a="save"]').addEventListener('click', () => { save(file); s.close(); });
@@ -581,16 +602,16 @@ window.OwlMaps = (function () {
         const m = current();
         const same = m ? info.maps.filter((x) => x.id !== m.id && x.date === m.date) : [];
         const choices = m ? [{ label: 'Rename map', value: 'name' }] : [];
-        if (same.length) choices.push({ label: 'Join with another map', value: 'join' });
-        if (m && m.runs > 1) choices.push({ label: 'Split off a run', value: 'split' });
-        choices.push({ label: 'Field outlines', value: 'fields' });
+        if (same.length) choices.push({ label: 'Join maps', value: 'join' });
+        if (m && m.runs > 1) choices.push({ label: 'Split map', value: 'split' });
+        choices.push({ label: 'Field boundaries', value: 'fields' });
         if (m) choices.push({ label: 'Delete map', danger: true, value: 'delete' });
         const what = await U().choose({ title: m ? m.name : 'Maps', choices: choices });
         try {
             if (what === 'name') nameSheet(m);
             if (what === 'fields') fieldsSheet();
             if (what === 'join') {
-                const other = await U().choose({ title: 'Join with', choices: same.map((x) => ({
+                const other = await U().choose({ title: 'Join with which map?', choices: same.map((x) => ({
                     label: x.name, hint: clock(x.started_at) + ' to ' + clock(x.ended_at) + ', ' + size(x), value: x.id })) });
                 if (!other) return;
                 await send('/api/maps/join', 'POST', { maps: [m.id, other] });
@@ -598,7 +619,7 @@ window.OwlMaps = (function () {
             }
             if (what === 'split') {
                 const runs = (await api('/api/maps/' + m.id)).map.run_list;
-                const run = await U().choose({ title: 'Choose a run', choices: runs.map((r) => ({
+                const run = await U().choose({ title: 'Which run becomes its own map?', choices: runs.map((r) => ({
                     label: (r.owl || 'OWL') + ', ' + clock(r.started_at), hint: r.ended_at ? 'Until ' + clock(r.ended_at) : 'Not finished', value: r.id })) });
                 if (!run) return;
                 await send('/api/maps/' + m.id + '/split', 'POST', { runs: [run] });
@@ -617,7 +638,7 @@ window.OwlMaps = (function () {
     async function fieldsSheet() {
         let fields;
         try { fields = (await api('/api/maps/fields')).fields; } catch (e) { failed(e); return; }
-        const s = sheet('<h3>Field outlines</h3><p>Zipped shapefile, KML, KMZ or GeoJSON</p><div class="ou-list om-fields">' +
+        const s = sheet('<h3>Field boundaries</h3><p>Zipped shapefile, KML, KMZ or GeoJSON</p><div class="ou-list om-fields">' +
             (fields.length ? fields.map((f, i) => '<div class="ou-row"><span class="main"><span class="name">' + esc(f.name) + '</span><span class="meta">' + area(f.area_ha) +
                 '</span></span><button type="button" class="ou-btn ghost slim" data-del="' + i + '">Delete</button></div>').join('')
                 : '<div class="ou-row"><span class="meta">No fields yet</span></div>') + '</div>' +
@@ -662,14 +683,14 @@ window.OwlMaps = (function () {
             (boom.rig ? '<div class="ou-stack"><span class="ou-list-head">OWLs left to right, from behind</span><div class="om-order"></div>' +
                 '<button type="button" class="ou-btn ghost slim" data-a="each"></button></div>' : '') +
             '<div class="ou-grid">' + rows.map((r) => '<div class="ou-f"><span class="lbl">' + r[1] + '</span><div class="ou-kstep" data-k="' + r[0] + '"></div></div>').join('') + '</div>' +
-            '<p class="ou-hint">Minus = in front of or left of the antenna</p>' +
+            '<p class="ou-hint">Use a minus for in front or left of the antenna</p>' +
             '<div class="ou-stack"><button type="button" class="ou-btn navy" data-a="save">Save</button></div>';
 
         function drawOrder() {
             const order = box.querySelector('.om-order');
             if (!order) return;
             order.classList.toggle('each', each);
-            box.querySelector('[data-a="each"]').textContent = each ? 'Space evenly' : 'Set each';
+            box.querySelector('[data-a="each"]').textContent = each ? 'Space evenly' : 'Set distances';
             order.innerHTML = l.order.length ? l.order.map((o, i) => '<div class="om-owl"><b>' + esc(opts.owlName ? opts.owlName(o) : o) + '</b>' +
                 (each ? '<div class="ou-kstep" data-owl="' + i + '"></div>' : '<span>' + metres(at(o, i)) + ' m</span>') +
                 '<div class="om-move"><button type="button" data-move="-1" data-i="' + i + '" aria-label="Move left"' + (i ? '' : ' disabled') + '>' + U().ICONS.back + '</button>' +
@@ -718,6 +739,45 @@ window.OwlMaps = (function () {
         drawOrder();
     }
 
+    // ---------- which classes are weeds (AI models) ----------
+    // The classes left out of the weed count, or null while that is not
+    // known. changed(): called when it is.
+    function leftOut(changed) {
+        if (notWeeds === null && Date.now() - notWeedsAsked > 30000) {
+            notWeedsAsked = Date.now();
+            api('/api/maps/not_weeds').then((r) => { notWeeds = r.not_weeds; changed(); }).catch(() => { /* asked again later */ });
+        }
+        return notWeeds;
+    }
+
+    // One switch per class: on is a weed. Changes the counts only.
+    function chooseWeeds(names, changed) {
+        const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+        const s = sheet('<h3>Which classes are weeds?</h3><p>The rest get their own count. Outputs and maps do not change.</p><div class="ou-list om-weeds">' +
+            names.map((n, i) => {
+                const on = !(notWeeds || []).some((x) => same(x, n));
+                return '<button type="button" class="ou-row" data-i="' + i + '" aria-pressed="' + on + '"><div class="main"><span class="name">' + esc(n) +
+                    '</span></div><span class="ou-sw' + (on ? ' on' : '') + '"></span></button>';
+            }).join('') + '</div><div class="ou-modal-foot"><button type="button" class="ou-btn ghost" data-a="no">Cancel</button>' +
+            '<button type="button" class="ou-btn navy" data-a="yes">Save</button></div>');
+        s.all('[data-i]').forEach((b) => b.addEventListener('click', () => {
+            const on = b.getAttribute('aria-pressed') !== 'true';
+            b.setAttribute('aria-pressed', String(on));
+            b.querySelector('.ou-sw').classList.toggle('on', on);
+        }));
+        s.find('[data-a="no"]').addEventListener('click', s.close);
+        s.find('[data-a="yes"]').addEventListener('click', async () => {
+            // Names only another OWL's model has stay as they are
+            const list = (notWeeds || []).filter((x) => !names.some((n) => same(x, n)))
+                .concat(s.all('[aria-pressed="false"]').map((b) => names[+b.dataset.i]));
+            try {
+                notWeeds = (await send('/api/maps/not_weeds', 'POST', { classes: list })).not_weeds;
+                s.close();
+                changed();
+            } catch (e) { failed(e); }
+        });
+    }
+
     // ---------- on and off screen ----------
     // elements: {list, panel, notices}. o: {openBoom(), owlName(id)}
     function mount(elements, o) {
@@ -742,5 +802,5 @@ window.OwlMaps = (function () {
         timers = [];
     }
 
-    return { mount: mount, show: show, hide: hide, position: position, trail: trail, boomPanel: boomPanel };
+    return { mount: mount, show: show, hide: hide, position: position, trail: trail, boomPanel: boomPanel, leftOut: leftOut, chooseWeeds: chooseWeeds };
 }());

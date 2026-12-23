@@ -4,6 +4,7 @@ import io
 import json
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from flask import Flask, jsonify
@@ -191,8 +192,18 @@ def test_fields(unit):
     assert unit.client.delete('/api/maps/fields/Creek').status_code == 404
 
 
+@pytest.mark.parametrize('name', ['A/1', 'Поле 7', '50% <b>x</b>?#'])
+def test_a_field_of_any_name_can_be_deleted(unit, name):
+    shape = {'type': 'Polygon', 'coordinates': [[[21, 52], [21.001, 52], [21.001, 52.001], [21, 52]]]}
+    data = json.dumps({'type': 'Feature', 'properties': {'name': name}, 'geometry': shape}).encode()
+    unit.client.post('/api/maps/fields', data={'file': (io.BytesIO(data), 'f.geojson')})
+    assert [f['name'] for f in unit.get('/api/maps/fields')['fields']] == [name]
+    assert unit.client.delete('/api/maps/fields/' + quote(name, safe='')).status_code == 200
+    assert unit.get('/api/maps/fields')['fields'] == []
+
+
 @pytest.mark.parametrize('name,data,says', [
-    ('f.geojson', b'{', 'cannot be opened'), ('f.geojson', b'[]', 'No field outline'),
+    ('f.geojson', b'{', 'cannot be opened'), ('f.geojson', b'[]', 'No field boundary'),
     ('f.geojson', b'{"type": "Polygon", "coordinates": [[["a", 1]]]}', 'cannot be opened'),
     ('f.zip', b'PK', 'cannot be opened'), ('f.exe', b'x', 'Use a GeoJSON'), ('f.kml', b'<', 'cannot be opened'),
     ('f.geojson', b'\xff\xfe', 'cannot be opened')])
@@ -264,3 +275,30 @@ def test_both_dashboards_load_the_map_from_the_shared_folder():
                 continue
             assert link in text, (page, link)
             assert (root / link.lstrip('/')).is_file()
+
+
+def test_classes_that_are_not_weeds(unit):
+    write_run(unit.runs, weeds=[(10, 0)], rocks=[(70, 0)], no_position=2)
+    before, = unit.get('/api/maps')['maps']
+    assert all(c['weed'] for c in before['classes'])
+    answer = unit.client.post('/api/maps/not_weeds', json={'classes': ['Rock', 'Rock', 'crop  row']}).get_json()
+    assert answer['not_weeds'] == ['Rock', 'crop row'] == unit.get('/api/maps')['not_weeds']
+    after = unit.get(f"/api/maps/{before['id']}")['map']
+    assert {c['name']: c['weed'] for c in after['classes']} == {'ryegrass': True, 'rock': False}
+    assert after['version'] != before['version'] and after['uid'] == before['uid']
+    # Counting only: the counts, the other settings and the OWLs are left alone
+    assert [c['count'] for c in after['classes']] == [c['count'] for c in before['classes']]
+    assert unit.saved == [] and '# left to right\nview_width = 1' in unit.ini.read_text()
+    unit.client.post('/api/maps/not_weeds', json={'classes': []})
+    assert unit.get('/api/maps')['maps'][0]['version'] == before['version']
+
+
+@pytest.mark.parametrize('bad', [None, 'rock', [1], ['x' * 201]])
+def test_a_list_of_classes_that_is_not_one(unit, bad):
+    assert unit.client.post('/api/maps/not_weeds', json={'classes': bad}).status_code == 400
+
+
+def test_a_marked_class_cannot_add_a_setting(unit):
+    unit.client.post('/api/maps/not_weeds', json={'classes': ['rock\n[GPS]\nboom_width = 1', '50%']})
+    assert read_layout(unit.ini)['width'] == 9
+    assert unit.get('/api/maps')['not_weeds'] == ['rock [GPS] boom_width = 1', '50%']

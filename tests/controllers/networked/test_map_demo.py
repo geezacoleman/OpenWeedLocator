@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from controller.networked import map_demo
-from controller.networked.map_demo import LONG, WIDE, DemoRig, Receiver, Vehicle, nmea, route
+from controller.networked.map_demo import LONG, WIDE, DemoRig, Receiver, Vehicle, nmea, route, way_back
 from utils.detection_map import MapStore
 from utils.gps_manager import GPSState
 
@@ -50,6 +50,8 @@ def test_map_only_in_the_demo_makes_one_map_of_four_owls(make_controller, tmp_pa
     ctrl = make_controller(owls=())
     ctrl.maps = MapStore(tmp_path / 'maps', layout=lambda: ctrl.map_layout)
     monkeypatch.setattr(map_demo, 'home_dir', lambda *parts: tmp_path.joinpath(*parts))
+    for n in range(1, 5):       # one thread per OWL writes under these
+        (tmp_path / 'demo' / f'owl-{n}').mkdir(parents=True)
     monkeypatch.setattr(DemoRig, 'away', staticmethod(lambda name: False))
     demo = DemoRig(ctrl)
     ctrl.mqtt_client = demo
@@ -79,3 +81,11 @@ def test_map_only_in_the_demo_makes_one_map_of_four_owls(make_controller, tmp_pa
     for owl in demo.owls.values():
         owl.keeper.stop()
         owl.log.stop()
+
+
+def test_the_demo_drives_back_along_the_edge():
+    """No line across the field when it starts again."""
+    drive = route(12.0)
+    corners = drive + way_back(drive)
+    for a, b in zip(corners, corners[1:] + corners[:1]):
+        assert min(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 5, (a, b)

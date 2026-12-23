@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from utils.config_manager import write_ini_section
 from utils.detection_log import DetectionLog, Frame, RunKeeper
 from utils.field_boundaries import local_to_latlon
 from utils.paths import home_dir
@@ -58,6 +59,13 @@ def route(spacing):
         corners += [(x, HEADLAND), (x, LONG - HEADLAND)] if up else [(x, LONG - HEADLAND), (x, HEADLAND)]
         x, up = x + spacing, not up
     return corners
+
+
+def way_back(corners):
+    """From the end of a drive to its start, along the edge of the field."""
+    edge = 3.0
+    return [(corners[-1][0], LONG - edge if corners[-1][1] > LONG / 2 else edge),
+            (edge, LONG - edge if corners[-1][1] > LONG / 2 else edge), (edge, edge)]
 
 
 class Vehicle:
@@ -128,7 +136,7 @@ class DemoOWL:
         self.name, self.right, self.rig = name, right, rig
         self.request = 'off'
         self.position, self.heard = None, 0.0
-        self.map_classes = []
+        self.map_classes = list(CLASSES.values())
         self.log = DetectionLog(lambda: name, outputs=4, view_m=VIEW_M, folder=home_dir('demo', name))
         self.keeper = RunKeeper(self.log, lambda payload: rig.deliver(name, 'map', payload))
         self.keeper.start()
@@ -195,9 +203,12 @@ class DemoRig:
 
     def __init__(self, controller):
         self.controller = controller
-        self.vehicle = Vehicle(route(LAYOUT['width']))
+        drive = route(LAYOUT['width'])
+        self.vehicle = Vehicle(drive + way_back(drive))
         self.growing = plants()
         controller.map_layout = dict(LAYOUT)
+        home_dir('demo').mkdir(parents=True, exist_ok=True)
+        write_ini_section(home_dir('demo', 'CONTROLLER.ini'), 'Maps', {'not_weeds': 'rock'})
         self._fields()
         step = LAYOUT['width'] / len(OWLS)
         self.owls = {name: DemoOWL(name, (n - (len(OWLS) - 1) / 2) * step, self) for n, name in enumerate(OWLS)}

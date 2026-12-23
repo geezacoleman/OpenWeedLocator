@@ -308,7 +308,7 @@ const Shell = (function () {
         else if (!online.length) state = ['idle', 'No OWLs'];
         else if (online.some((id) => owlsData[id].fault)) state = ['bad', 'Fault'];
         else if (online.some((id) => owlsData[id].detection_enable)) state = ['', 'Detecting'];
-        else if (online.some((id) => U.isMapping(owlsData[id]))) state = ['', 'Mapping only'];
+        else if (online.some((id) => U.isMapping(owlsData[id]))) state = ['', 'Map only'];
         else if (online.some((id) => owlsData[id].image_sample_enable)) state = ['rec', 'Recording'];
         $('stateDot').className = 'ou-dot ' + state[0];
         $('stateText').textContent = state[1];
@@ -346,11 +346,13 @@ const Shell = (function () {
         const frees = scoped.map((o) => o.storage_free_mb).filter((v) => typeof v === 'number');
         const free = frees.length ? U.fmtGB(Math.min.apply(null, frees)) : null;
         const speeds = scoped.map((o) => o.speed_kmh).filter((v) => typeof v === 'number');
-        const speed = speeds.length ? (speeds.reduce((a, b) => a + b, 0) / speeds.length).toFixed(1) + ' km/h' : null;
+        const speed = speeds.length ? (speeds.reduce((a, b) => a + b, 0) / speeds.length).toFixed(1) + ' km/h'
+            // An OWL sends the speed its timing uses; the controller's receiver may still know it
+            : typeof rigGps.speed_kmh === 'number' ? rigGps.speed_kmh.toFixed(1) + ' km/h' : null;
         const loops = scoped.map((o) => o.avg_loop_time_ms).filter((v) => typeof v === 'number' && v > 0);
         const fps = loops.length ? Math.round(1000 / Math.max.apply(null, loops)) + ' fps' : null;
         U.statCells($('fieldStats'), [health,
-            { label: 'Speed', value: speed || (scoped.length ? 'No GPS' : null) },
+            { label: 'Speed', value: speed || (scoped.length && !rigGps.fix ? 'No GPS' : null) },
             { label: 'Frame rate', value: fps },
             { label: 'Free', value: free }]);
         if (isView('settings') && (settings.current() || {}).panel === 'nozzles') nozzleTester.render();
@@ -423,7 +425,7 @@ const Shell = (function () {
     };
     // The Map tab acts on the whole rig
     function renderMap(online) {
-        UI().renderMapCard({ card: $('mapOnlySwitch'), hint: $('mapOnlyHint'), notices: $('mapNotices'), stats: $('mapStats') },
+        UI().renderMapCard({ card: $('mapOnlySwitch'), hint: $('mapOnlyHint'), notices: $('mapNotices') },
             online.sort().map((id) => Object.assign({ _id: id }, owlsData[id])), (o) => o.friendly_name || o._id);
     }
     function renderNotices(scoped) {
@@ -610,7 +612,8 @@ const Shell = (function () {
                     if (ok) sendCommand(id, 'delete_model', { model: name });
                 },
                 retryHailo: () => { sendCommand(id, 'retry_hailo'); showToast('Trying the Hailo again', 'info'); },
-            }, { pickedClasses: picked, pickedMap: pickedMap, mapScope: 'Map applies to every OWL', update: upd ? upd.software_update : null,
+                chooseWeeds: (names) => OwlMaps.chooseWeeds(names, renderAIPanel),
+            }, { pickedClasses: picked, pickedMap: pickedMap, notWeeds: OwlMaps.leftOut(renderAIPanel), mapScope: 'Map applies to every OWL', update: upd ? upd.software_update : null,
                  noModelsHint: 'Upload models on the Model library page (Maintenance), then send them here.' });
             return;
         }

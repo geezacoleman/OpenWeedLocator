@@ -326,7 +326,7 @@
 
     // Renders the whole AI models page for ONE OWL into `el`.
     // handlers: {setModel(name), toggleClass(name, all), toggleMapClass(name, all), installAI(), setupHailo(),
-    //            uploadModel(file), deleteModel(name), setRunOn(name, value), retryHailo()}
+    //            uploadModel(file), deleteModel(name), setRunOn(name, value), retryHailo(), chooseWeeds(names)}
     function renderAIModels(el, state, handlers, opts) {
         const s = state || {};
         const o = opts || {};
@@ -402,6 +402,11 @@
                 sw('data-mapcls', n, mapped.indexOf(n) !== -1, 'Map', !canChooseMap) + '</div>').join('') + '</div></div>';
             const hint = canChooseMap ? o.mapScope : 'Update this OWL to choose map classes';
             if (hint) cls += '<p class="ou-hint">' + hint + '</p>';
+            if (h.chooseWeeds && o.notWeeds) {
+                cls += '<div class="ou-list om-notweeds"><div class="ou-row"><div class="main"><span class="name">Not weeds</span><span class="meta">' +
+                    esc(knownClasses(o.notWeeds, names).join(', ') || 'None') + '</span></div>' +
+                    '<button type="button" class="ou-btn ghost slim" data-ai="weeds">Change</button></div></div>';
+            }
         }
 
         // Models list
@@ -455,6 +460,8 @@
             if (h.toggleClass) h.toggleClass(b.dataset.cls, names);
         }));
         el.querySelectorAll('[data-mapcls]').forEach((b) => b.addEventListener('click', () => h.toggleMapClass(b.dataset.mapcls, names)));
+        const weeds = el.querySelector('[data-ai="weeds"]');
+        if (weeds) weeds.addEventListener('click', () => h.chooseWeeds(names));
         const install = el.querySelector('[data-ai="install"]');
         if (install) install.addEventListener('click', () => h.installAI());
         const setup = el.querySelector('[data-ai="setup"]');
@@ -797,7 +804,7 @@
                 say(o, 'warn', 'No GPS position.', 'Nothing is mapped.');
             }
             if (full && log.on && log.capped) {
-                say(o, 'info', 'Very many weeds.', 'Common ones show as density only.');
+                say(o, 'info', 'Very many detections.', 'The most common classes show as density only.');
             }
             if (full && !canMap(o) && owls.some(isMapping)) {
                 say(o, 'warn', 'Update this OWL to use Map only.', 'Its detection is off.');
@@ -817,15 +824,9 @@
         el.hint.textContent = !owls.length ? 'No OWL connected'
             : !able.length ? 'Update OWL to use Map only'
             : on && mapping < owls.length ? 'On for ' + mapping + ' of ' + owls.length + ' OWLs'
-            : on ? 'Mapping, outputs off' : 'Maps weeds, outputs off';
+            : on ? 'Mapping, outputs off' : 'Maps detections, outputs off';
         const html = mapNotices(owls, name, true).slice(0, 4).join('');
         if (el.notices.dataset.html !== html) { el.notices.dataset.html = html; el.notices.innerHTML = html; }
-        const logs = able.map((o) => o.mapping).filter((m) => m.on);
-        const sum = (key) => logs.length ? logs.reduce((n, m) => n + (m[key] || 0), 0).toLocaleString('en') : null;
-        statCells(el.stats, [
-            { label: 'On the map', value: sum('placed') },
-            { label: 'No position', value: sum('no_position') },
-        ]);
     }
 
     // ---------- press and hold to repeat (stepper − / +) ----------

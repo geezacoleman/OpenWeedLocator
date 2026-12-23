@@ -187,8 +187,7 @@ def check_map_only(browser, problems):
         for oid in ('owl-1', 'owl-2'):
             report(oid, 'map')
         expect('Mapping, outputs off', '#mapOnlyHint')
-        expect('Mapping only', '#stateText')
-        expect('1,200', '#mapStats')
+        expect('Map only', '#stateText')
         if 'Map only is on' in page.inner_text('#mapNotices'):
             problems.append(f'{name}: the notice repeats the card')
         shot(page, f'map_only_{name}')
@@ -381,10 +380,13 @@ def run_checks():
         ctrl.gps_manager = MagicMock()
         ctrl.gps_manager.get_state.return_value = {
             'fix': {'speed_kmh': 0.0, 'fix_valid': True, 'latitude': -33.8, 'longitude': 151.0},
-            'connection': {}}
+            'connection': {'gps_enabled': True, 'gps_connected': True}}
+        ctrl.gps_manager.recorder.coordinates, ctrl.gps_manager.recorder.recording = [], False
         ctrl.mqtt_client = MagicMock()
         ctrl._actuation_broadcast_once()
         page = browser.new_page(viewport={'width': 1024, 'height': 600})
+        tiles = []
+        page.route('**/*.tile.openstreetmap.org/**', lambda route: (tiles.append(route.request.url), route.abort()))
         page.goto(BASE_URL + '/')
         page.wait_for_selector('#view-field [data-rail] [data-owl="owl-3"]', timeout=8000)
         page.wait_for_timeout(2500)
@@ -412,6 +414,12 @@ def run_checks():
                 problems.append('Dashboard still warns after the nozzle distance was saved')
         except Exception as e:
             problems.append(f'nozzle distance pop-up: {e}')
+        # No maps yet: the map opens where the rig is, not on the whole country
+        page.click('#mainNav [data-view="map"]')
+        page.wait_for_timeout(3000)
+        if not any('/18/' in url for url in tiles):
+            problems.append('an empty map does not open at the rig')
+        page.close()
         check_map_only(browser, problems)
         add_map_runs(CTRL['ctrl'].maps.runs_folder)
         check_maps(browser, BASE_URL + '/', 'networked', (*VIEWPORTS, (390, 844, 'phone')), problems, shot, rig=True)

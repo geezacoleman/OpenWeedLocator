@@ -25,7 +25,7 @@ IN_VIEW = [in_lane(0), in_lane(2, CROP)]
 
 
 def build(rig, monkeypatch, tmp_path, detect, algorithm='gog', on_error='off', tracking=False,
-          spray=True, controller='none'):
+          spray=True, controller='none', extra=()):
     scene = Scene()
     fake_yolo.install(monkeypatch, fake_yolo.Model(scene, tracker=scene.tracker))
     r = rig(controller=controller, dash='standalone', spray=spray, overrides=[
@@ -34,7 +34,7 @@ def build(rig, monkeypatch, tmp_path, detect, algorithm='gog', on_error='off', t
         ('GreenOnGreen', 'model_path', fake_yolo.model_file(tmp_path)),
         ('GreenOnGreen', 'detect_classes', detect),
         ('GreenOnGreen', 'crop_buffer_px', '0'),
-        ('Tracking', 'tracking_enabled', str(tracking))])
+        ('Tracking', 'tracking_enabled', str(tracking)), *extra])
     assert r.owl.running_algorithm == algorithm, 'the AI detector did not load'
     return r, scene
 
@@ -112,6 +112,12 @@ def test_some_of_the_classes_missing_is_a_warning(rig, monkeypatch, tmp_path):
     assert fault(r) is None
     r.command('set_detect_classes', value=['weed'])
     r.wait_for(lambda: r.owl.dash.state['class_warning'] is None, 'the warning to clear')
+
+
+def test_a_class_marked_as_not_a_weed_is_acted_on_as_before(rig, monkeypatch, tmp_path):
+    """[Maps] not_weeds is for counting only."""
+    r, scene = build(rig, monkeypatch, tmp_path, detect='weed', extra=[('Maps', 'not_weeds', 'weed')])
+    assert relays_for(r, scene, rows=IN_VIEW)[0] == [0]
 
 
 def test_no_classes_chosen_is_every_class(rig, monkeypatch, tmp_path):

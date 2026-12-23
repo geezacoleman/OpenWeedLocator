@@ -153,6 +153,33 @@ def test_the_spray_switch_ends_it_and_sprays(r, monkeypatch, controller, blanket
     assert r.owl.dash.state['spray']['map_ended_by_switch'] is False
 
 
+@pytest.mark.allow_errors
+def test_the_fault_that_ended_it_stays_the_reason_with_the_switch_off(r):
+    """Every tick after the stop finds the switch off, which is not why it stopped."""
+    r = r(*UTE, controller='ute')
+    r.switch(detection=False)
+    r.command('set_map_only', value=True)
+    mark = r.mark()
+    assert_mapping(r, mark)
+    r.owl._fault('relay_stuck', 'test', detection_possible=True)
+    for _ in range(3):
+        r.owl._update_state_once()
+    assert r.owl.dash.state['spray']['reason'] == 'fault:off:relay_stuck'
+    r.owl._clear_fault('relay_stuck')
+    time.sleep(LOOK_S)
+    assert not r.owl._detection_enable and ons(r, mark) == []
+
+
+@pytest.mark.allow_errors
+def test_after_a_fault_a_switch_turned_off_is_the_reason(r):
+    r = r(*UTE, controller='ute')
+    r.owl._fault('relay_stuck', 'test', detection_possible=True)
+    r.wait_all_off()
+    r.switch(detection=False)
+    r.owl._update_state_once()
+    assert r.owl.dash.state['spray']['reason'] == 'switch_off'
+
+
 def test_the_screens_stop_saying_the_switch_ended_it_after_a_minute(r, monkeypatch):
     r = r(*UTE, controller='ute')
     r.switch(detection=False)

@@ -169,6 +169,7 @@ async function updateDashboard() {
         brokerLoginError = data.login_error || null;
 
         owlsData = data.owls || {};
+        rigGps = data.gps || {};
 
         updateMQTTStatus();
         updateCloudStatus(data);

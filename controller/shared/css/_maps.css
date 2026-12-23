@@ -16,13 +16,18 @@
 
 /* ---------- the map card ---------- */
 .om-card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.om-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--ou-rule); flex: none; }
+.om-bar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--ou-rule); flex: none; }
 .om-bar .ou-btn { flex: none; min-height: 44px; }
 .om-bar .ou-btn svg { width: 18px; height: 18px; }
+.om-tools { display: flex; align-items: center; gap: 8px; flex: none; }
 .om-bar .om-mode { flex: none; border-radius: 12px; }
 .om-bar .om-mode button { min-height: 44px; padding: 0 11px; }
-.om-chips { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+/* A row of its own as soon as the buttons do not all fit beside the rest */
+.om-chips { display: flex; gap: 6px; flex: 1 1 auto; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .om-chips::-webkit-scrollbar { display: none; }
+.om-chips.after { -webkit-mask-image: linear-gradient(to left, transparent, #000 44px); mask-image: linear-gradient(to left, transparent, #000 44px); }
+.om-chips.before { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px); mask-image: linear-gradient(to right, transparent, #000 44px); }
+.om-chips.before.after { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); }
 .om-chip {
     display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 11px; flex: none; border-radius: 12px;
     border: 1.5px solid var(--ou-g200); background: #fff; font: 600 13.5px var(--ou-font); color: var(--ou-ink); cursor: pointer; white-space: nowrap;
@@ -49,6 +54,11 @@
 .om-legend i { display: inline-block; width: 14px; height: 14px; border-radius: 3px; margin: 0 4px 0 9px; vertical-align: -2px; }
 .om-legend i:first-child { margin-left: 0; }
 .om-stats { flex: none; }
+@media (min-width: 821px) and (max-width: 1150px) {      /* seven figures in one row */
+    .om-stats > div { padding: 9px 7px 10px; }
+    .om-stats span { font-size: 11.5px; }
+    .om-stats b { font-size: 16px; }
+}
 .om-ctl button {
     display: block; width: 72px; min-height: 44px; border: 1px solid var(--ou-line); background: #fff; font: 600 13.5px var(--ou-font);
     color: var(--ou-navy); cursor: pointer; border-radius: 10px; margin-bottom: 6px;
@@ -64,7 +74,8 @@
 .om-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .om-pair[hidden] { display: none; }
 .om-pair .ou-input { margin-top: 6px; }
-.om-fields { max-height: 260px; overflow-y: auto; }
+.om-fields, .om-weeds { max-height: 260px; overflow-y: auto; }
+.om-notweeds { margin-top: 10px; }
 .om-qr { width: 220px; align-self: center; }
 .om-qr svg { width: 100%; height: auto; display: block; }
 
@@ -107,7 +118,7 @@
     .om-list { flex: none; min-height: 0; max-height: 178px; }
     .om-card { flex: none; }
     .om-map { flex: none; height: 56vh; min-height: 300px; }
-    .om-bar { flex-wrap: wrap; }
+    .om-tools { flex: 1 0 100%; flex-wrap: wrap; }
     .om-chips { flex: 1 0 100%; }
     .om-bar .om-mode { flex: 1 0 100%; }
     .om-bar .ou-btn { flex: 1; }

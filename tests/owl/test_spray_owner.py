@@ -182,6 +182,7 @@ def test_first_boot_request_is_refused_not_replayed(owl_factory, config_factory,
     assert mode(instance) == 'off'
     assert instance.dash.state['detection_mode'] == 1, 'the refusal is what the dashboard sees'
     assert instance.dash.state['spray']['reason'] == 'firstboot'
+    assert instance.dash.state['spray']['refusal']['reason'] == 'firstboot'
     assert instance.hold_spray(1500)['ok'] is False
 
     flag.unlink()
@@ -190,6 +191,7 @@ def test_first_boot_request_is_refused_not_replayed(owl_factory, config_factory,
     assert instance._firstboot_active is False
     assert mode(instance) == 'off', 'the blanket asked for during setup must not start now'
     assert instance.dash.state['spray']['reason'] == 'setup_finished'
+    assert instance.dash.state['spray']['refusal'] is None, 'asking again would work now'
 
     press(instance, 'set_detection_mode', 2)
     assert mode(instance) == 'blanket'

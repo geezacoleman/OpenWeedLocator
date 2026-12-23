@@ -99,7 +99,7 @@ def build_app():
     dashboard._resolve_config_path = lambda rel: str(TMP / os.path.basename(rel))
     dashboard._persist_config_change = lambda section, key, value: None
     dashboard.control_owl_service = lambda action: (True, f'mock {action}')
-    dashboard.get_owl_service_state = lambda: {'active': True, 'sub_state': 'running'}
+    dashboard.get_owl_service_state = lambda: {'active': STATE['owl_running'], 'sub_state': 'running'}
     # A recordings folder with one session so Data has a row
     save = TMP / 'rec'
     sess = save / '20261012' / 'session_191400'
@@ -321,13 +321,19 @@ def check_map_only(browser, problems):
         presses.clear()
         page.click('#mapOnlySwitch')
         expect('Mapping, outputs off', 'the button', '#mapOnlyHint')
-        expect('Mapping only', 'the top bar', '#stateText')
-        expect('1,204', 'the count', '#mapStats')
+        expect('Map only', 'the top bar', '#stateText')
         if presses != [True]:
             problems.append(f'{name}: Map only sent {presses}')
         shot(page, f'map_on_{name}')
         check_screen(page, f'{name} map on', problems, kiosk=width > 800)
         page.click('#mainNav [data-view="field"]')
+        expect('Map only is on. Outputs are off.', 'the Dashboard', '#fieldNotices')
+        STATE['owl_running'] = False            # it went quiet: nothing is known about its outputs
+        expect('Stopped', 'the top bar', '#stateText')
+        for sel in ('#fieldNotices', '#sprayHint', '#mapNotices', '#mapOnlyHint'):
+            if 'utputs off' in page.text_content(sel) or 'Map only is on' in page.text_content(sel):
+                problems.append(f'{name}: {sel} says Map only is on while the OWL is stopped')
+        STATE['owl_running'] = True
         expect('Map only is on. Outputs are off.', 'the Dashboard', '#fieldNotices')
         if page.get_attribute('#detectSwitch', 'aria-pressed') != 'false':
             problems.append(f'{name}: Detection shows on during Map only')

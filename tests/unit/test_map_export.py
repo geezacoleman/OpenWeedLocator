@@ -48,7 +48,7 @@ def test_geojson(store, tmp_path):
         by_layer.setdefault(feature['properties']['layer'], []).append(feature)
     assert set(by_layer) == {'density', 'patches', 'detections', 'track', 'field'}
     assert len(by_layer['detections']) == 22 and len(by_layer['track']) == 2
-    assert sum(f['properties']['weeds'] for f in by_layer['density']) == pytest.approx(22, abs=0.2)
+    assert sum(f['properties']['count'] for f in by_layer['density']) == pytest.approx(22, abs=0.2)
     rock, = [f for f in by_layer['detections'] if f['properties']['class'] == 'rock']
     # owl-1 is 1.5 m left of the middle of a 6 m boom
     assert rock['geometry']['coordinates'] == pytest.approx([at(-1.5, 70)['lon'], at(-1.5, 70)['lat']], abs=1e-6)
@@ -72,7 +72,7 @@ def test_shapefile(store, tmp_path):
         return shapefile.Reader(**{e: io.BytesIO(read[f'{layer}.{e}']) for e in ('shp', 'shx', 'dbf')},
                                 encoding='utf-8')
     density = opened('density')
-    assert [f[0] for f in density.fields if f[0] != 'DeletionFlag'] == ['DENSITY', 'WEEDS', 'SEEN_M2', 'RYEGRASS',
+    assert [f[0] for f in density.fields if f[0] != 'DeletionFlag'] == ['DENSITY', 'COUNT', 'SEEN_M2', 'RYEGRASS',
                                                                        'ROCK']
     assert sum(r['ROCK'] for r in density.records()) == pytest.approx(1, abs=0.05)
     assert not map_export._anticlockwise(density.shape(0).points)       # clockwise: an outer ring
@@ -92,10 +92,10 @@ def test_the_boundary_of_an_exported_field_can_be_uploaded_again(store, tmp_path
 
 
 def test_shapefile_columns_are_short_and_different():
-    columns = map_export._dbf_names(['Lolium rigidum', 'Lolium rigidus', 'Weeds', 'Растение', 'blé'],
-                                    {'DENSITY', 'WEEDS'})
+    columns = map_export._dbf_names(['Lolium rigidum', 'Lolium rigidus', 'Count', 'Растение', 'blé'],
+                                    {'DENSITY', 'COUNT'})
     assert all(0 < len(c) <= 10 and c.isascii() for c in columns.values())
-    assert len(set(columns.values())) == 5 and 'WEEDS' not in columns.values()
+    assert len(set(columns.values())) == 5 and 'COUNT' not in columns.values()
 
 
 def test_only_what_was_asked_for(store, tmp_path):
@@ -158,7 +158,7 @@ def test_a_large_map_gets_larger_squares(store, monkeypatch):
     layers = map_export.Layers(store.merged(found['id']))
     cells = list(layers.cells())
     assert layers.size > 2 and len(cells) <= 40
-    assert sum(facts['weeds'] for _, facts in cells) == pytest.approx(22, abs=0.2)
+    assert sum(facts['count'] for _, facts in cells) == pytest.approx(22, abs=0.2)
 
 
 def test_file_names_are_plain():
@@ -176,3 +176,18 @@ def test_as_its_own_program(store, tmp_path):
                           capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert json.loads(path.read_text('utf-8'))['features'] and not list(tmp_path.glob('*.part'))
+
+
+def test_what_a_program_that_keeps_a_copy_needs(store, tmp_path):
+    found, = store.maps()
+    path = tmp_path / 'copy.geojson'
+    export(store, found['id'], 'geojson', path, ['cells', 'points'], None, ['Rock'], 'v1')
+    facts = json.loads(path.read_text('utf-8'))['properties']
+    copy = facts['owl_map']
+    assert (copy['format'], copy['uid'], copy['id'], copy['version']) == (1, found['uid'], found['id'], 'v1')
+    assert copy['classes'] == [
+        {'name': 'ryegrass', 'count': 21, 'no_position': 4, 'weed': True, 'points': 'all'},
+        {'name': 'rock', 'count': 1, 'no_position': 0, 'weed': False, 'points': 'all'}]
+    assert copy['owls'] == [{'id': 'owl-1', 'complete': True}, {'id': 'owl-2', 'complete': True}]
+    assert facts['weed_count'] == 25 and facts['other_objects'] == 1
+    assert facts['area_driven_ha'] >= facts['area_ha'] > 0

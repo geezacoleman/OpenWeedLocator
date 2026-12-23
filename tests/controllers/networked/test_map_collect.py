@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -134,3 +135,24 @@ def test_without_numpy_the_controller_still_starts(make_controller, monkeypatch,
     ctrl._broadcast_gps_to_owls(FIX)
     assert sent(ctrl, 'owl-1', 'gps')
     ctrl.collect_map_piece('owl-1', b'{}')
+
+
+def test_marking_a_class_tells_the_owls_nothing(client_for, make_controller, tmp_path, monkeypatch):
+    ctrl = make_controller(owls=('owl-1',))
+    ctrl.mqtt_client.publish.reset_mock()
+    client = client_for(ctrl)
+    before = json.dumps(ctrl.desired_state, default=str)
+    assert client.post('/api/maps/not_weeds', json={'classes': ['rock']}).get_json()['not_weeds'] == ['rock']
+    ctrl.mqtt_client.publish.assert_not_called()
+    assert json.dumps(ctrl.desired_state, default=str) == before
+
+
+def test_the_dashboard_has_the_speed_of_the_controllers_receiver(client_for, make_controller):
+    """An OWL sends only the speed its timing uses, which can be none."""
+    ctrl = make_controller(owls=('owl-1',))
+    client = client_for(ctrl)
+    ctrl.gps_manager = None
+    assert client.get('/api/owls').get_json()['gps'] == {'fix': False, 'speed_kmh': None}
+    ctrl.gps_manager = MagicMock()
+    ctrl.gps_manager.get_state.return_value = {'fix': {'fix_valid': True, 'speed_kmh': 8.2}}
+    assert client.get('/api/owls').get_json()['gps'] == {'fix': True, 'speed_kmh': 8.2}

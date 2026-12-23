@@ -216,6 +216,35 @@ class TestBoundaryStore:
         files = [p.name for p in (tmp_path / 'boundaries').iterdir()]
         assert all('/' not in f and '..' not in f for f in files)
 
+    def test_different_names_never_share_a_file(self, tmp_path):
+        store = BoundaryStore(str(tmp_path / 'boundaries'))
+        names = ['Поле один', 'Поле два', '北', '南', 'A/1', 'A1', 'a1', 'x' * 300]
+        for name in names:
+            store.save_upload('f.geojson', square_geojson(name=name).encode())
+        assert sorted(f['name'] for f in store.list_boundaries()) == sorted(names)
+        for name in names:
+            assert store.delete(name)
+            assert name not in [f['name'] for f in store.list_boundaries()]
+        assert store.list_boundaries() == []
+
+    def test_the_same_name_again_replaces_the_field(self, tmp_path):
+        store = BoundaryStore(str(tmp_path / 'boundaries'))
+        for _ in range(2):
+            store.save_upload('f.geojson', square_geojson(name='Поле').encode())
+        assert len(store.list_boundaries()) == 1
+
+    def test_a_file_saved_by_an_older_version(self, tmp_path):
+        """Its file name was the field's name without the other characters."""
+        store = BoundaryStore(str(tmp_path / 'boundaries'))
+        old = tmp_path / 'boundaries' / 'A1.json'
+        record = {'name': 'A/1', 'rings': [SQUARE_RING], 'area_m2': 1.0, 'source_file': 'f.kml'}
+        old.write_text(json.dumps(record))
+        store.save_upload('f.geojson', square_geojson(name='A1').encode())
+        assert sorted(f['name'] for f in store.list_boundaries()) == ['A/1', 'A1']
+        store.save_upload('f.geojson', square_geojson(name='A/1').encode())
+        assert len(store.list_boundaries()) == 2, 'the old file stayed beside the new one'
+        assert store.delete('A/1') and [f['name'] for f in store.list_boundaries()] == ['A1']
+
     def test_a_zip_that_unpacks_to_too_much_is_refused(self, monkeypatch):
         monkeypatch.setattr('utils.field_boundaries.MAX_UNPACKED', 100)
         with pytest.raises(ValueError, match='too large'):

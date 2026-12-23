@@ -196,7 +196,7 @@ const Shell = (function () {
         const detecting = !!(d.detection_running ?? d.detection_enable);
         const recording = !!(d.recording ?? d.image_sample_enable);
         const blanket = d.detection_mode === 2;
-        const mapping = UI().isMapping(d);
+        const mapping = !!d.owl_running && UI().isMapping(d);     // a stopped OWL keeps its last state
 
         // Top bar
         $('unitName').textContent = d.hostname ? d.hostname.toUpperCase().replace(/^OWL(\d)/, 'OWL-$1') : 'OWL';
@@ -209,7 +209,7 @@ const Shell = (function () {
         else if (d.fault) state = ['bad', 'Fault'];
         else if (blanket) state = ['', 'All outputs on'];
         else if (detecting) state = ['', 'Detecting'];
-        else if (mapping) state = ['', 'Mapping only'];
+        else if (mapping) state = ['', 'Map only'];
         else if (recording) state = ['rec', 'Recording'];
         $('stateDot').className = 'ou-dot ' + state[0];
         $('stateText').textContent = state[1];
@@ -228,7 +228,7 @@ const Shell = (function () {
         $('liveModeChip').textContent = UI().MODE_LABELS[mode];
 
         renderNotices(d);
-        UI().renderMapCard({ card: $('mapOnlySwitch'), hint: $('mapOnlyHint'), notices: $('mapNotices'), stats: $('mapStats') },
+        UI().renderMapCard({ card: $('mapOnlySwitch'), hint: $('mapOnlyHint'), notices: $('mapNotices') },
             d.owl_running ? [d] : [], () => 'This OWL');
         OwlMaps.position(d.gps_fix ? { latitude: d.gps_latitude, longitude: d.gps_longitude, speed_kmh: d.gps_speed_kmh, satellites: d.gps_satellites } : null);
         renderDetectNotice();
@@ -240,7 +240,9 @@ const Shell = (function () {
         const fps = typeof d.avg_loop_time_ms === 'number' && d.avg_loop_time_ms > 0 ? Math.round(1000 / d.avg_loop_time_ms) + ' fps' : null;
         UI().statCells($('fieldStats'), [
             { label: 'Status', value: health[1], cls: health[0] },
-            { label: 'Speed', value: typeof d.speed_kmh === 'number' ? d.speed_kmh.toFixed(1) + ' km/h' : 'No GPS' },
+            // speed_kmh is what the timing uses; the receiver may know it when that does not
+            { label: 'Speed', value: typeof d.speed_kmh === 'number' ? d.speed_kmh.toFixed(1) + ' km/h'
+                : !d.gps_fix ? 'No GPS' : typeof d.gps_speed_kmh === 'number' ? d.gps_speed_kmh.toFixed(1) + ' km/h' : null },
             { label: 'Frame rate', value: fps },
             { label: 'Free', value: free },
         ]);
@@ -341,7 +343,7 @@ const Shell = (function () {
         if (d.fault) out.push(UIx.notice('bad', '<b>Fault: ' + UIx.esc(d.fault.message) + '.</b> ' + UIx.esc(UIx.isMapping(d) ? 'All outputs are off.' : FAULT_ACTIONS[d.fault.action] || '')));
         const stopped = UIx.sprayNotice(d);
         if (stopped) out.push(UIx.notice('warn', '<b>' + UIx.esc(stopped) + '</b>'));
-        UIx.mapNotices([d], () => '').forEach((n) => out.push(n));
+        UIx.mapNotices(d.owl_running ? [d] : [], () => '').forEach((n) => out.push(n));
         if (d.algorithm_error) out.push(UIx.notice('bad', '<b>Detection could not start.</b> ' + UIx.esc(d.algorithm_error)));
         if (d.class_warning) out.push(UIx.notice('warn', '<b>' + 'Check the classes.</b> ' + UIx.esc(d.class_warning)));
         const aiNote = UIx.aiNotice(d);
@@ -415,7 +417,8 @@ const Shell = (function () {
             deleteModel: deleteModel,
             setRunOn: setRunOn,
             retryHailo: retryHailo,
-        }, { pickedClasses: aiPicked, pickedMap: aiPickedMap, update: d.software_update || lastUpdate });
+            chooseWeeds: (names) => OwlMaps.chooseWeeds(names, () => renderAI(last)),
+        }, { pickedClasses: aiPicked, pickedMap: aiPickedMap, notWeeds: OwlMaps.leftOut(() => renderAI(last)), update: d.software_update || lastUpdate });
     }
 
     // guardedFetch: Delete needs the device token, and a refusal (400) has to

@@ -2965,6 +2965,8 @@ class Owl:
         if switch != self._switch_seen:
             self._switch_seen = switch
             self._spray_refusal = None
+            if switch == 'off':
+                self._spray_stopped = None      # the switch is the reason from here on
             if switch in ('on', 'spot', 'blanket'):
                 # Switching ON (or ON at boot) is a request; the dashboard can
                 # change it while the switch stays on
@@ -2994,6 +2996,8 @@ class Owl:
 
     def _spray_snapshot_locked(self):
         reason = self._spray_reason or self._spray_stopped
+        if reason == spray_mode.SWITCH_OFF and spray_mode.fault_code(self._spray_stopped):
+            reason = self._spray_stopped        # Map only runs with the switch off: the fault ended it
         faults = [{k: v for k, v in self._faults[code].items() if k != 'detection_possible'}
                   for code in sorted(self._faults, key=lambda c: (
                       spray_mode.FAULT_PRIORITY.index(c) if c in spray_mode.FAULT_PRIORITY
@@ -3483,6 +3487,8 @@ class Owl:
                         self._firstboot_active = False
                         if self._spray_stopped in (None, spray_mode.FIRSTBOOT):
                             self._spray_stopped = 'setup_finished'
+                        if (self._spray_refusal or {}).get('reason') == spray_mode.FIRSTBOOT:
+                            self._spray_refusal = None      # asking again would work now
                     self.logger.info("First-boot flag cleared: spraying can be switched on")
 
         # A relay that would not switch off (recorded by the relay thread)

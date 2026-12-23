@@ -2563,8 +2563,10 @@ def api_owls():
         except Exception as e:
             logger.error(f"Fleet overlay failed: {e}")
 
+    fix = controller.gps_manager.get_state()['fix'] if controller.gps_manager else {}
     return jsonify({
         "mqtt_connected": controller.mqtt_connected,
+        "gps": {"fix": bool(fix.get('fix_valid')), "speed_kmh": fix.get('speed_kmh')},
         # Cloud (Noktura) link — fleet-level, independent of per-OWL online state
         "cloud_enabled": controller.cloud_enable,
         "cloud_connected": controller.cloud_connected,

@@ -773,6 +773,7 @@ def fleet_client(networked_test_client, tmp_path):
     """networked_test_client with a REAL FleetRoster on the mock controller."""
     from controller.networked.fleet_roster import FleetRoster
     client, mock_ctrl = networked_test_client
+    mock_ctrl.gps_manager = None
     mock_ctrl.fleet_roster = FleetRoster('192.168.1.2',
                                          path=tmp_path / 'fleet.json')
     mock_ctrl.get_fleet_view.return_value = ([], [], [])

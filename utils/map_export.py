@@ -17,6 +17,7 @@ import re
 import sys
 import unicodedata
 import zipfile
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -33,7 +34,7 @@ except ImportError:
     FPDF = None
 
 from utils.detection_map import (ACCURACY, CELL_M, CLASS_COLOURS, DENSITY_COLOURS, DENSITY_STEPS, SEEN_COLOUR,
-                                 MapStore, title)
+                                 MapStore, mark_weeds, title)
 from utils.field_boundaries import latlon_to_local, local_to_latlon
 
 FORMATS = {'shp': '.zip', 'geojson': '.geojson', 'pdf': '.pdf', 'kmz': '.kmz', 'csv': '.csv'}
@@ -41,7 +42,7 @@ LAYERS = ('cells', 'points', 'patches', 'track')
 MAX_CELLS = 50_000           # a larger map gets larger squares
 WGS84 = ('GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],'
          'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]')
-OUTPUTS_NOTE = '"Outputs on" does not show the amount applied.'
+OUTPUTS_NOTE = '"Outputs on" is a share of the area driven, not the amount applied.'
 NEEDS = 'Update OWL to make this file'
 
 
@@ -84,7 +85,7 @@ class Layers:
         for x, y, m2, n, per_m2 in zip(ix.tolist(), iy.tolist(), looked.tolist(), found.tolist(), density.tolist()):
             corners = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1), (x, y)]
             yield [self._lonlat(a * s, b * s) for a, b in corners], {
-                'density': round(per_m2, 3), 'weeds': round(n, 2), 'seen_m2': round(m2, 2),
+                'density': round(per_m2, 3), 'count': round(n, 2), 'seen_m2': round(m2, 2),
                 'classes': {name: round(each[name].get((x, y), 0.0), 2) for name in self.classes}}
 
     def points(self):
@@ -98,7 +99,7 @@ class Layers:
     def patches(self):
         for number, patch in enumerate(self.merged.patches(self.classes, self.size), 1):
             rings = [[self._lonlat(x, y) for x, y in ring] for ring in patch['rings']]
-            yield rings, {'patch': number, 'weeds': round(patch['weeds'], 1), 'area_m2': patch['area_m2'],
+            yield rings, {'patch': number, 'count': round(patch['count'], 1), 'area_m2': patch['area_m2'],
                           'density': round(patch['density'], 3)}
 
     def track(self):
@@ -106,13 +107,19 @@ class Layers:
             yield [self._lonlat(x, y) for x, y in line.tolist()], {'owl': owl}
 
 
+def total(classes, weeds=True):
+    """All that was counted, on the map or not: the weeds, or the rest."""
+    return sum(c['count'] + c['no_position'] for c in classes if c.get('weed', True) is weeds)
+
+
 def about(record, summary):
     """The facts of a map, for the head of a file. What is not known is left out."""
     facts = {'name': title(record), 'field': record.get('field'), 'date': record['day'],
              'started': summary['started_at'], 'ended': summary['ended_at'], 'area_ha': summary['area_ha'],
-             'outputs_on_ha': summary['outputs_on_ha'], 'owls': [o['id'] for o in summary['owls']],
+             'area_driven_ha': summary['area_driven_ha'], 'outputs_on_ha': summary['outputs_on_ha'], 'owls': [o['id'] for o in summary['owls']],
              'product_entered_by_operator': record.get('product'),
              'rate_entered_by_operator': record.get('rate'),
+             'weed_count': total(summary['classes']), 'other_objects': total(summary['classes'], False) or None,
              'no_position': sum(c['no_position'] for c in summary['classes']) or None,
              'accuracy': ACCURACY, 'made_by': _made_by()}
     return {key: value for key, value in facts.items() if value not in (None, '', [])}
@@ -147,7 +154,7 @@ def _polygons(rings):
 # ---------------------------------------------------------------------------
 
 def write_geojson(path, layers, wanted, record, summary, boundary):
-    features = []
+    features, placed = [], Counter()
 
     def add(layer, kind, coordinates, properties):
         features.append({'type': 'Feature', 'geometry': {'type': kind, 'coordinates': coordinates},
@@ -156,21 +163,29 @@ def write_geojson(path, layers, wanted, record, summary, boundary):
     if 'cells' in wanted:
         for ring, facts in layers.cells():
             classes = facts.pop('classes')
-            add('density', 'Polygon', [ring], dict(facts, **{f'weeds_{n}': v for n, v in classes.items()}))
+            add('density', 'Polygon', [ring], dict(facts, **{f'count_{n}': v for n, v in classes.items()}))
     if 'patches' in wanted:
         for rings, facts in layers.patches():
             add('patches', 'MultiPolygon', _polygons(rings), facts)
     if 'points' in wanted:
         for place, facts in layers.points():
             add('detections', 'Point', place, facts)
+            placed[facts['class']] += 1
     if 'track' in wanted:
         for line, facts in layers.track():
             add('track', 'LineString', line, facts)
     if boundary:
         add('field', 'MultiPolygon', [[ring] for ring in boundary], {'name': record.get('field')})
+    # For a program that keeps a copy: which map this is, and how complete
+    copy = {'format': 1, 'uid': record['uid'], 'id': record['id'], 'version': summary['version'],
+            'cell_m': layers.size, 'distance_km': summary['distance_km'], 'time_s': summary['time_s'],
+            'classes': [dict(c, **({'points': 'all' if placed[c['name']] >= c['count'] else 'partial'}
+                                   if 'points' in wanted else {}))
+                        for c in summary['classes'] if c['name'] in layers.classes],
+            'owls': [{'id': o['id'], 'complete': o['complete']} for o in summary['owls']]}
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump({'type': 'FeatureCollection', 'properties': about(record, summary), 'features': features}, f,
-                  ensure_ascii=False)
+        json.dump({'type': 'FeatureCollection', 'properties': dict(about(record, summary), owl_map=copy),
+                   'features': features}, f, ensure_ascii=False)
 
 
 def _dbf_names(names, taken):
@@ -215,20 +230,20 @@ def write_shapefile(path, layers, wanted, record, summary, boundary):
 
         number = ('N', 14, 3)
         if 'cells' in wanted:
-            columns = _dbf_names(layers.classes, {'DENSITY', 'WEEDS', 'SEEN_M2'})
-            notes += ['', 'DENSITY: weeds per m², WEEDS: count, SEEN_M2: m² covered']
+            columns = _dbf_names(layers.classes, {'DENSITY', 'COUNT', 'SEEN_M2'})
+            notes += ['', 'DENSITY: detections per m², COUNT: detections, SEEN_M2: m² covered']
             notes += [f'{column}: {name}' for name, column in columns.items()]
             layer('density', shapefile.POLYGON,
-                  [('DENSITY', *number), ('WEEDS', *number), ('SEEN_M2', *number)]
+                  [('DENSITY', *number), ('COUNT', *number), ('SEEN_M2', *number)]
                   + [(column, *number) for column in columns.values()],
                   # Outer rings run clockwise in a shapefile
-                  (([ring[::-1]], [facts['density'], facts['weeds'], facts['seen_m2'], *facts['classes'].values()])
+                  (([ring[::-1]], [facts['density'], facts['count'], facts['seen_m2'], *facts['classes'].values()])
                    for ring, facts in layers.cells()))
         if 'patches' in wanted:
             layer('patches', shapefile.POLYGON,
-                  [('PATCH', 'N', 9, 0), ('WEEDS', *number), ('AREA_M2', *number), ('DENSITY', *number)],
+                  [('PATCH', 'N', 9, 0), ('COUNT', *number), ('AREA_M2', *number), ('DENSITY', *number)],
                   (([ring[::-1] for ring in rings], list(facts.values())[:1] + [
-                      facts['weeds'], facts['area_m2'], facts['density']]) for rings, facts in layers.patches()))
+                      facts['count'], facts['area_m2'], facts['density']]) for rings, facts in layers.patches()))
         if 'points' in wanted:
             layer('detections', shapefile.POINT,
                   [('CLASS', 'C', 60), ('CONFIDENCE', 'N', 5, 2), ('TIME_UTC', 'C', 20), ('WIDTH_M', 'N', 6, 2)],
@@ -274,12 +289,12 @@ def write_kmz(path, layers, wanted, record, summary, boundary):
     if 'cells' in wanted:
         folder('Density', (
             f'<Placemark><styleUrl>#d{density_class(facts["density"])}</styleUrl><description>'
-            f'{facts["weeds"]:g} weeds, {facts["density"]:g} per m²</description>'
+            f'{facts["count"]:g} detections, {facts["density"]:g} per m²</description>'
             f'<Polygon>{ring_text(ring)}</Polygon></Placemark>' for ring, facts in layers.cells()))
     if 'patches' in wanted:
         folder('Patches', (
             f'<Placemark><name>Patch {facts["patch"]}</name><styleUrl>#line</styleUrl>'
-            f'<description>{facts["weeds"]:g} weeds, {facts["area_m2"]:g} m²</description><MultiGeometry>'
+            f'<description>{facts["count"]:g} detections, {facts["area_m2"]:g} m²</description><MultiGeometry>'
             + ''.join(f'<Polygon>{ring_text(polygon[0])}{"".join(ring_text(h, "inner") for h in polygon[1:])}</Polygon>'
                       for polygon in _polygons(rings))
             + '</MultiGeometry></Placemark>' for rings, facts in layers.patches()))
@@ -303,7 +318,7 @@ def write_kmz(path, layers, wanted, record, summary, boundary):
 
 
 def write_csv(path, layers, wanted, record, summary, boundary):
-    """Every single weed, for a spreadsheet."""
+    """Each detection, for a spreadsheet."""
     with open(path, 'w', newline='', encoding='utf-8-sig') as f:
         writer = csv.writer(f)
         writer.writerow(['latitude', 'longitude', 'class', 'confidence', 'time_utc', 'width_m'])
@@ -425,11 +440,13 @@ def write_pdf(path, layers, wanted, record, summary, boundary):
     text(f'Detection map, {day.day} {day:%B %Y}', 11, colour=grey, height=6)
     pdf.ln(4)
 
-    area = summary['area_ha']
+    area, driven = summary['area_ha'], summary['area_driven_ha']
     boom = (record.get('layout') or {}).get('width')
     owls = [o['id'] for o in summary['owls']]
-    stats = [('Area covered', f'{area:.2f} ha' if area is not None else 'Camera view not set'),
-             ('Outputs on', f"{100 * summary['outputs_on_ha'] / area:.0f}% of area" if area else '--'),
+    stats = [(label, f'{ha:.2f} ha' if ha is not None else 'View not set')
+             for label, ha in (('Area mapped', area), ('Area driven', driven))]
+    stats += [
+             ('Outputs on', f"{100 * summary['outputs_on_ha'] / driven:.0f}%" if driven else '--'),
              ('Time driving', _duration(summary['time_s'])),
              ('OWLs', str(len(owls)) + (f', {boom:g} m boom' if boom and len(owls) > 1 else ''))]
     top, wide = pdf.get_y(), pdf.epw / len(stats)
@@ -473,17 +490,27 @@ def write_pdf(path, layers, wanted, record, summary, boundary):
         text(value, 9, True, grey, width, 6, align, 'right')
     pdf.ln(6)
     counts = [c for c in summary['classes'] if c['name'] in layers.classes]
-    for one in counts[:12]:
+
+    def row(name, group, bold=False):
         pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + pdf.epw, pdf.get_y())
-        rate = f"{one['count'] / area:,.0f}" if area else '--'
-        for value, width, align in zip((one['name'], f"{one['count']:,}", rate), widths, 'LRR'):
-            text(value, 10, width=width, height=6, align=align, after='right')
+        rate = f"{sum(c['count'] for c in group) / area:,.0f}" if area else '--'
+        number = f"{sum(c['count'] + c['no_position'] for c in group):,}"
+        for value, width, align in zip((name, number, rate), widths, 'LRR'):
+            text(value, 10, bold, width=width, height=6, align=align, after='right')
         pdf.ln(6)
-    if len(counts) > 12:
-        text(f'and {len(counts) - 12} more', 9, colour=grey)
+
+    weeds = [c for c in counts if c.get('weed', True)]
+    others = [c for c in counts if not c.get('weed', True)]
+    for group, most, name in ((weeds, 9, 'Weed count'), (others, 3, 'Other objects')):
+        for one in group[:most]:
+            row(one['name'], [one])
+        if len(group) > most:
+            text(f'and {len(group) - most} more', 9, colour=grey)
+        if len(group) > 1 or (weeds and others and group is weeds):
+            row(name, group, bold=True)
     lost = sum(c['no_position'] for c in counts)
     if lost:
-        text(f'{lost:,} weeds not mapped: no GPS position', 9, colour=grey, height=6)
+        text(f'{lost:,} not on the map: no GPS position', 9, colour=grey, height=6)
     pdf.ln(3)
 
     for label, value in (('Product, entered by operator', record.get('product')),
@@ -523,11 +550,12 @@ def _scale_bar(pdf, x, y, mm_per_m, text):
 WRITERS = {'shp': write_shapefile, 'geojson': write_geojson, 'pdf': write_pdf, 'kmz': write_kmz, 'csv': write_csv}
 
 
-def export(store, map_id, fmt, path, layers=('cells', 'points'), classes=None):
+def export(store, map_id, fmt, path, layers=('cells', 'points'), classes=None, not_weeds=(), version=None):
     """Write one map to path."""
     merged = store.merged(map_id)
     record = merged.record
-    WRITERS[fmt](path, Layers(merged, classes), layers, record, merged.summary(), store.boundary(record.get('field')))
+    summary = dict(mark_weeds(merged.summary(), not_weeds), version=version or store.version(record))
+    WRITERS[fmt](path, Layers(merged, classes), layers, record, summary, store.boundary(record.get('field')))
 
 
 def main():
@@ -537,7 +565,8 @@ def main():
     path = Path(job['path'])
     part = path.with_name(path.name + '.part')
     try:
-        export(MapStore(Path(job['folder'])), job['map'], job['format'], part, job['layers'], job['classes'])
+        export(MapStore(Path(job['folder'])), job['map'], job['format'], part, job['layers'], job['classes'],
+               job.get('not_weeds', ()), job.get('version'))
         os.replace(part, path)
     finally:
         part.unlink(missing_ok=True)

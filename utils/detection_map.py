@@ -19,6 +19,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 import zlib
 from collections import OrderedDict
 
@@ -157,6 +158,45 @@ class Sums:
         self.values = np.bincount(at, weights=np.concatenate([self.values, values]))
 
 
+class Ground:
+    """The ground driven over, in m²: `driven` counts every pass, `mapped`
+    counts each place once.
+
+    Fixed marks 0.5 m apart say which ground is new: `passed` is how often one
+    was driven over, and `marks` has a bit for each, 16 to a square."""
+
+    MARK_M = CELL_M / 4
+
+    def __init__(self):
+        self.driven, self.passed = 0.0, 0
+        self.keys = np.empty(0, dtype=np.int64)
+        self.marks = np.empty(0, dtype=np.uint16)
+
+    def _join(self, keys, marks):
+        keys, at = np.unique(np.concatenate([self.keys, keys]), return_inverse=True)
+        joined = np.zeros(len(keys), dtype=np.uint16)
+        np.bitwise_or.at(joined, at, np.concatenate([self.marks, marks]))
+        self.keys, self.marks = keys, joined
+
+    def add(self, m2, x, y):
+        """Ground of m2, and the marks inside it: one for each time it was
+        driven over."""
+        self.driven += m2
+        self.passed += len(x)
+        ix, iy = np.floor(x / self.MARK_M).astype(np.int64), np.floor(y / self.MARK_M).astype(np.int64)
+        self._join(pack(ix >> 2, iy >> 2), np.left_shift(1, (ix & 3) + 4 * (iy & 3)).astype(np.uint16))
+
+    def join(self, other):
+        self.driven += other.driven
+        self.passed += other.passed
+        self._join(other.keys, other.marks)
+
+    @property
+    def mapped(self):
+        once = int(np.unpackbits(self.marks.view(np.uint8)).sum())
+        return self.driven * once / self.passed if self.passed else self.driven
+
+
 def owl_offsets(layout):
     """{owl: metres right of the middle of the boom} for a layout: evenly
     spaced in order unless set one by one."""
@@ -192,6 +232,29 @@ def read_layout(path):
             'order': [o.strip() for o in config.get('Boom', 'order', fallback='').split(',') if o.strip()],
             'offsets': offsets, 'view': number('Boom', 'view_width', None),
             'behind': number('Boom', 'behind', 0.0), 'right': number('Boom', 'right', 0.0)}
+
+
+def read_not_weeds(path):
+    """[Maps] not_weeds in a CONTROLLER.ini: the classes left out of the weed
+    count. It changes counts only, never what is acted on or mapped."""
+    config = configparser.ConfigParser(interpolation=None)
+    try:
+        config.read(path, encoding='utf-8')
+    except (configparser.Error, UnicodeDecodeError):
+        logger.error(f'{path} could not be read: every class counts as a weed')
+    return [name.strip() for name in config.get('Maps', 'not_weeds', fallback='').split(',') if name.strip()]
+
+
+def mark_weeds(found, not_weeds):
+    """A map's summary with `weed` on each class. A marked class also changes
+    the version, so that a copy or a file with the old counts is replaced."""
+    names = {name.lower() for name in not_weeds}
+    classes = [dict(c, weed=c['name'].strip().lower() not in names) for c in found['classes']]
+    marked = dict(found, classes=classes)
+    others = sorted(c['name'] for c in classes if not c['weed'])
+    if others and 'version' in found:
+        marked['version'] += f'-{zlib.crc32(json.dumps(others).encode()):x}'
+    return marked
 
 
 def layout_sections(layout, rig):
@@ -288,7 +351,7 @@ class RunMap:
         self.classes = []
         self.track = []                    # one (n, 2) array per unbroken stretch
         self.seen = Sums()                 # cell -> m² looked at
-        self.driven = Sums()               # cell -> m² driven over, detecting or not
+        self.ground = Ground()             # driven over, detecting or not
         self.weeds = {}                    # class -> Sums: cell -> weeds
         self.unplaced = {}
         self.points = []                   # arrays of (x, y, class, confidence, time, width)
@@ -359,8 +422,31 @@ class RunMap:
         area = length[step] / steps[step] * self.place.width / len(strips)
         looked = detecting[step]
         cells = np.concatenate([_cells(*self.place.move(px, py, heading, right)) for right in strips])
-        self.driven.add(cells, np.tile(area, len(strips)))
         self.seen.add(cells, np.tile(np.where(looked, area, 0.0), len(strips)))
+        self._mark(x, y, dx / length, dy / length, length)
+
+    def _mark(self, x, y, east, north, length):
+        """The marks inside the strip. It is cut into boxes smaller than half
+        the space between marks, so a box holds at most the mark nearest to
+        its middle, and no two boxes hold the same one."""
+        size, width = Ground.MARK_M / 2, self.place.width
+        steps = np.maximum(1, np.ceil(length / size)).astype(int)
+        step = np.repeat(np.arange(len(steps)), steps)
+        part = np.arange(steps.sum()) - np.repeat(np.cumsum(steps) - steps, steps)
+        long, strips = (length / steps)[step], max(1, math.ceil(width / size))
+        wide = width / strips
+        x, y = self.place.move(x, y, np.degrees(np.arctan2(east, north)))
+        x, y, east, north = x[step], y[step], east[step], north[step]
+        held = []
+        for k in range(strips):
+            along, across = (part + 0.5) * long, self.place.left + (k + 0.5) * wide
+            mx, my = ((np.floor(v / Ground.MARK_M) + 0.5) * Ground.MARK_M for v in (
+                x + east * along + north * across, y + north * along - east * across))
+            forward = (mx - x) * east + (my - y) * north - part * long
+            right = (mx - x) * north - (my - y) * east - (across - wide / 2)
+            inside = (forward >= 0) & (forward < long) & (right >= 0) & (right < wide)
+            held.append((mx[inside], my[inside]))
+        self.ground.add(float(length.sum()) * width, *(np.concatenate(v) for v in zip(*held)))
 
     def _strips(self):
         """Metres across the view of narrow strips that make up its width."""
@@ -428,7 +514,7 @@ class RunMap:
             return
         x, y = self._xy(rows)
         x2, y2 = self._xy(rows, 'lat2', 'lon2')
-        self.outputs_m2 += float(np.hypot(x2 - x, y2 - y).sum()) * self.place.view / outputs
+        self.outputs_m2 += float(np.hypot(x2 - x, y2 - y).sum()) * self.place.width / outputs
 
 
 class Merged:
@@ -440,11 +526,11 @@ class Merged:
         self.runs = runs
         # An area means something once someone has said how wide the cameras see
         self.width_set = bool((record.get('layout') or {}).get('view'))
-        self.seen, self.driven = Sums(), Sums()
+        self.seen, self.ground = Sums(), Ground()
         self.weeds, self.unplaced = {}, {}
         for run in runs:
             self.seen.add(run.seen.keys, run.seen.values)
-            self.driven.add(run.driven.keys, run.driven.values)
+            self.ground.join(run.ground)
             for name, sums in run.weeds.items():
                 self.weeds.setdefault(name, Sums()).add(sums.keys, sums.values)
             for name, n in run.unplaced.items():
@@ -471,8 +557,8 @@ class Merged:
             owl['complete'] &= bool(run.info.get('ended')) or live
             owl['placed'] &= run.place.known or len(on_the_rig) < 2
             distance[name] = distance.get(name, 0.0) + run.distance
-        covered = float(np.minimum(self.driven.values, CELL_M ** 2).sum())
-        outputs = min(covered, sum(run.outputs_m2 for run in self.runs))
+        covered = self.ground.mapped
+        outputs = min(self.ground.driven, sum(run.outputs_m2 for run in self.runs))    # every pass, as driven is
         firsts = [run.first for run in self.runs if run.first is not None]
         lasts = [run.latest for run in self.runs if run.latest is not None]
         seconds = [run.seconds for run in self.runs]
@@ -480,7 +566,8 @@ class Merged:
             'started_at': _iso(min(firsts)) if firsts else None,
             'ended_at': _iso(max(lasts)) if lasts else None,
             'live': any(owl['live'] for owl in owls.values()),
-            'area_ha': round(covered / 1e4, 3) if self.width_set else None,
+            'area_ha': round(covered / 1e4, 3) if self.width_set else None,              # each place once
+            'area_driven_ha': round(self.ground.driven / 1e4, 3) if self.width_set else None,   # every pass
             'outputs_on_ha': round(outputs / 1e4, 3) if self.width_set else None,
             'distance_km': round(max(distance.values(), default=0.0) / 1000, 2),
             'time_s': len(np.unique(np.concatenate(seconds))) if seconds else 0,
@@ -569,7 +656,7 @@ class Merged:
 
     def patches(self, classes=None, size=CELL_M):
         """Squares with weeds, together where no more than one empty square
-        separates them: [{rings, weeds, area_m2, density}], most weeds first."""
+        separates them: [{rings, count, area_m2, density}], largest count first."""
         ix, iy, _, found = self.cells(classes, size)
         left = {(int(x), int(y)): float(n) for x, y, n in zip(ix, iy, found) if n > 0}
         near = [(a, b) for a in range(-2, 3) for b in range(-2, 3) if (a, b) != (0, 0)]
@@ -587,8 +674,8 @@ class Merged:
             weeds, area = sum(members.values()), len(members) * size ** 2
             patches.append({'rings': [[(x * size, y * size) for x, y in ring]
                                       for ring in _outlines(set(members))],
-                            'weeds': weeds, 'area_m2': area, 'density': weeds / area})
-        return sorted(patches, key=lambda p: -p['weeds'])
+                            'count': weeds, 'area_m2': area, 'density': weeds / area})
+        return sorted(patches, key=lambda p: -p['count'])
 
 
 def _outlines(cells):
@@ -679,6 +766,11 @@ class MapStore:
         self._ready = OrderedDict()        # map id -> {run id: RunMap}
         self._summaries = {}               # map id -> (version, summary)
         self._index = self._read_index()
+        without = [r for r in self._index['maps'] if 'uid' not in r]
+        for record in without:
+            record['uid'] = uuid.uuid4().hex
+        if without:
+            self._save()
 
     # ---- the index ----
     def _read_index(self):
@@ -747,7 +839,7 @@ class MapStore:
             # Ground mapped before keeps the name it was given
             field = field or next((r['field'] for r in reversed(self._index['maps'])
                                    if r.get('field') and self._distance(r, middle) <= 0), None)
-            home = {'id': self._new_id(day), 'day': day, 'field': None, 'runs': [], 'box': None,
+            home = {'id': self._new_id(day), 'uid': uuid.uuid4().hex, 'day': day, 'field': None, 'runs': [], 'box': None,
                     'origin': [rows[0]['lat'], rows[0]['lon']], 'layout': dict(self.layout())}
             self._index['maps'].append(home)
         home['field'] = home.get('field') or field
@@ -823,7 +915,7 @@ class MapStore:
                 if not summary['live']:
                     record['summary'], record['summary_of'] = summary, version
                     self._save()
-        return {'id': record['id'], 'name': title(record), 'field': record.get('field'),
+        return {'id': record['id'], 'uid': record['uid'], 'name': title(record), 'field': record.get('field'),
                 'date': record['day'], 'product': record.get('product'), 'rate': record.get('rate'),
                 'runs': len(record['runs']), 'version': version, **summary}
 
@@ -895,9 +987,9 @@ class MapStore:
             record = self._find(map_id)
             moving = [r for r in record['runs'] if r in run_ids]
             if not moving or len(moving) == len(record['runs']):
-                raise MapError('Choose some of the runs, not all')
+                raise MapError('Leave at least one run in this map')
             record['runs'] = [r for r in record['runs'] if r not in moving]
-            new = {'id': self._new_id(record['day']), 'day': record['day'], 'field': record.get('field'),
+            new = {'id': self._new_id(record['day']), 'uid': uuid.uuid4().hex, 'day': record['day'], 'field': record.get('field'),
                    'runs': moving, 'box': record.get('box'), 'origin': record['origin'],
                    'layout': record.get('layout')}
             self._index['maps'].append(new)

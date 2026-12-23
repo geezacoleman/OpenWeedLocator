@@ -4,6 +4,7 @@
 // ============================================
 
 let owlsData = {};
+let rigGps = {};              // the controller's own receiver: {fix, speed_kmh}
 let mqttConnected = false;
 // Set by /api/owls when the rig is set to ask OWLs for a login but the
 // controller could not turn that on (the broker is still open)
