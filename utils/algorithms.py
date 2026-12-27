@@ -45,7 +45,13 @@ def maxg(image):
     red = red.astype(np.float32)
 
     image_out = 24 * green - 19 * red - 2 * blue
-    image_out = (image_out / np.amax(image_out)) * 255  # scale image between 0 - 255
+    # Negative values mean "not vegetation". Clip before scaling: dividing
+    # by a negative maximum would flip a non-green frame to bright (255),
+    # and an all-zero frame would divide by zero.
+    np.clip(image_out, 0, None, out=image_out)
+    peak = np.amax(image_out)
+    if peak > 0:
+        image_out = (image_out / peak) * 255  # scale image between 0 - 255
     image_out = image_out.astype('uint8')
 
     return image_out
